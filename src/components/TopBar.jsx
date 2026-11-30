@@ -1,17 +1,15 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
   Map, Zap, Globe2, BrainCircuit, RotateCcw, Settings,
-  ChevronDown, Download, PlusCircle, Cloud, Palette, Check,
-  FolderOpen, Plus, Pencil, Trash2, UploadCloud, Loader2, AlertCircle,
+  ChevronDown, Download, PlusCircle, Cloud, FolderOpen, Palette, Check,
+  Loader2, AlertCircle,
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { useAuth } from '../hooks/useAuth';
 import { useTranslation } from '../i18n/useTranslation';
-import { getStrategy, createStrategy, updateStrategy, deleteStrategy } from '../services/strategies';
-import { resolveUniqueCloudName } from '../lib/cloudProjectNaming';
 import { resolveCloudSaveConflict } from '../hooks/useCloudAutoSave';
+import { classifyStrategyType } from '../utils/strategyContext';
 import AccountButton from './AccountButton';
-import AdveserProjectsSelector from './AdveserProjectsSelector';
+import ProjectStrategySwitcher from './ProjectStrategySwitcher';
 
 const NAV_IDS = ['map', 'traffic', 'ai'];
 const NAV_ICONS = { map: Map, traffic: Globe2, ai: BrainCircuit };
@@ -252,344 +250,6 @@ function BgPicker({ canvasBg, setCanvasBg, onClose }) {
   );
 }
 
-// ── Project Switcher ──────────────────────────────────────────────────────────
-function ProjectSwitcher() {
-  const {
-    projects, activeProjectId, activeProjectSource, cloudProjects,
-    createProject, switchProject, deleteProject, renameProject,
-    isDirty, loadStrategy, setActiveCloudProject, removeCloudProject,
-    patchCloudProjectLocal, addCloudProject,
-  } = useStore();
-  const { isAuthenticated } = useAuth();
-  const t = useTranslation();
-  const [open, setOpen] = useState(false);
-  const [editingId, setEditingId] = useState(null);
-  const [editName, setEditName] = useState('');
-  const [cloudEditingId, setCloudEditingId] = useState(null);
-  const [cloudEditName, setCloudEditName] = useState('');
-  const [busyId, setBusyId] = useState(null);
-  const [cloudError, setCloudError] = useState(null);
-  const ref = useRef(null);
-  // AUTH-004B requirement 8: a synchronous guard against a double-click
-  // firing two imports/creates for the same draft before `busyId`'s
-  // state update has taken effect in the DOM - see StrategiesModal.jsx's
-  // identical `inFlightRef` for the full reasoning.
-  const importInFlightRef = useRef(new Set());
-
-  const active =
-    activeProjectSource === 'cloud'
-      ? cloudProjects.find((p) => p.id === activeProjectId)
-      : projects.find((p) => p.id === activeProjectId);
-
-  useEffect(() => {
-    if (!open) return;
-    const handler = (e) => {
-      if (ref.current && !ref.current.contains(e.target)) {
-        setOpen(false);
-        setEditingId(null);
-        setCloudEditingId(null);
-      }
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [open]);
-
-  // AUTH-004 requirement 11: a cloud project's unsaved edits only live
-  // in memory (no auto-save) - confirm before navigating away from them.
-  // Local Drafts never need this: switchProject/createProject already
-  // snapshot the live canvas into `projects` before swapping, so nothing
-  // is ever lost switching between Local Drafts.
-  const confirmLeaveIfDirty = () => {
-    if (activeProjectSource === 'cloud' && isDirty()) {
-      return window.confirm(t('cloud_switch_unsaved_confirm'));
-    }
-    return true;
-  };
-
-  const commitRename = (id) => {
-    if (editName.trim()) renameProject(id, editName.trim());
-    setEditingId(null);
-  };
-
-  const startEdit = (p, e) => {
-    e.stopPropagation();
-    setEditingId(p.id);
-    setEditName(p.name);
-  };
-
-  const handleSwitchLocal = (id) => {
-    if (!confirmLeaveIfDirty()) return;
-    switchProject(id);
-    setOpen(false);
-  };
-
-  const handleSwitchCloud = async (p) => {
-    if (p.id === activeProjectId && activeProjectSource === 'cloud') { setOpen(false); return; }
-    if (!confirmLeaveIfDirty()) return;
-    setCloudError(null);
-    setBusyId(p.id);
-    try {
-      const full = await getStrategy(p.id);
-      loadStrategy(full);
-      setOpen(false);
-    } catch (e) {
-      setCloudError(e.message);
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const startCloudEdit = (p, e) => {
-    e.stopPropagation();
-    setCloudEditingId(p.id);
-    setCloudEditName(p.name);
-  };
-
-  const commitCloudRename = async (p) => {
-    const name = cloudEditName.trim();
-    setCloudEditingId(null);
-    if (!name || name === p.name) return;
-    setCloudError(null);
-    try {
-      await updateStrategy(p.id, { name });
-      patchCloudProjectLocal(p.id, { name });
-    } catch (e) {
-      setCloudError(e.message);
-    }
-  };
-
-  const handleDeleteCloud = async (p, e) => {
-    e.stopPropagation();
-    if (!window.confirm(t('cloud_delete_confirm'))) return;
-    setCloudError(null);
-    setBusyId(p.id);
-    try {
-      await deleteStrategy(p.id);
-      removeCloudProject(p.id);
-    } catch (e2) {
-      setCloudError(e2.message);
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  // AUTH-004 requirement 14: "Import Local Project into Account" - reads
-  // the DRAFT's own stored canvas (or, if it's the currently active
-  // Local Draft, the live canvas, which is freshest), never the local
-  // draft itself (never mutated/deleted - requirement 13). On a cloud
-  // name collision, prompts for a different name before proceeding;
-  // cancelling the prompt aborts with no API call at all.
-  const handleImportLocal = async (draft, e) => {
-    e.stopPropagation();
-    if (importInFlightRef.current.has(draft.id)) return;
-    importInFlightRef.current.add(draft.id);
-
-    const live = useStore.getState();
-    const isActiveDraft = activeProjectSource === 'local' && activeProjectId === draft.id;
-    const source = isActiveDraft
-      ? { nodes: live.nodes, edges: live.edges, productInfo: live.productInfo, aiSuggestions: live.aiSuggestions }
-      : { nodes: draft.nodes, edges: draft.edges, productInfo: draft.productInfo, aiSuggestions: draft.aiSuggestions };
-
-    // AUTH-004B requirements 4/5: the same shared check StrategiesModal.jsx's
-    // SaveTab uses - a name match only ever prompts for a different name
-    // or aborts, never redirects into updating a different project.
-    const name = resolveUniqueCloudName(draft.name, cloudProjects, { t });
-    if (!name) { importInFlightRef.current.delete(draft.id); return; }
-
-    setCloudError(null);
-    setBusyId(`import-${draft.id}`);
-    try {
-      const created = await createStrategy({ name, ...source });
-      addCloudProject(created);
-      // AUTH-004B requirement 7: only activate the new cloud project when
-      // the draft just imported IS what the live canvas currently shows -
-      // activating it for a DIFFERENT, not-currently-displayed draft would
-      // mean the next Save pushes the wrong (currently visible) canvas
-      // into this row. Importing a non-active draft still adds it to the
-      // Cloud Projects list; switching to it for real uses the normal
-      // load path (handleSwitchCloud), which fetches its own content.
-      if (isActiveDraft) setActiveCloudProject(created.id, created.updatedAt);
-    } catch (err) {
-      setCloudError(err.message);
-    } finally {
-      setBusyId(null);
-      importInFlightRef.current.delete(draft.id);
-    }
-  };
-
-  return (
-    <div className="relative flex-shrink-0" ref={ref}>
-      <button
-        onClick={() => setOpen((v) => !v)}
-        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[12px] font-semibold transition-colors max-w-[160px] ${
-          open
-            ? 'bg-indigo-600/15 border-indigo-500/40 text-indigo-300'
-            : 'bg-white/[0.04] border-white/[0.07] text-slate-100 hover:border-indigo-500/30 hover:text-white'
-        }`}
-      >
-        {activeProjectSource === 'cloud' ? (
-          <Cloud size={12} className="text-indigo-400 flex-shrink-0" />
-        ) : (
-          <FolderOpen size={12} className="text-indigo-400 flex-shrink-0" />
-        )}
-        <span className="truncate">{active?.name || 'Проект'}</span>
-        <ChevronDown size={10} className="text-slate-300 flex-shrink-0 ml-0.5" />
-      </button>
-
-      {open && (
-        <div className="absolute left-0 top-[calc(100%+6px)] w-72 bg-[#111228] border border-white/10 rounded-xl shadow-2xl z-50 overflow-hidden">
-          {cloudError && (
-            <div className="flex items-start gap-2 px-3 py-2 bg-red-500/10 border-b border-red-500/20">
-              <AlertCircle size={12} className="text-red-400 flex-shrink-0 mt-0.5" />
-              <p className="text-[11px] text-red-300 flex-1">{cloudError}</p>
-            </div>
-          )}
-
-          {/* Cloud Projects section - only when authenticated */}
-          {isAuthenticated && (
-            <>
-              <div className="px-3 py-2 border-b border-white/[0.07] flex items-center justify-between">
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">{t('cloud_section_cloud')}</span>
-              </div>
-              <div className="max-h-48 overflow-y-auto py-1 border-b border-white/[0.07]">
-                {cloudProjects.length === 0 ? (
-                  <p className="px-3 py-2 text-[11px] text-slate-600">{t('cloud_no_strategies')}</p>
-                ) : (
-                  cloudProjects.map((p) => {
-                    const isActiveCloud = activeProjectSource === 'cloud' && p.id === activeProjectId;
-                    return (
-                      <div
-                        key={p.id}
-                        onClick={() => { if (cloudEditingId !== p.id && busyId !== p.id) handleSwitchCloud(p); }}
-                        className={`group flex items-center gap-2 px-3 py-2 cursor-pointer transition-colors ${
-                          isActiveCloud ? 'bg-indigo-600/20 text-indigo-300' : 'text-slate-300 hover:bg-white/5'
-                        }`}
-                      >
-                        {busyId === p.id ? (
-                          <Loader2 size={11} className="animate-spin text-indigo-400 flex-shrink-0" />
-                        ) : (
-                          <Cloud size={11} className="text-indigo-400/70 flex-shrink-0" />
-                        )}
-                        {cloudEditingId === p.id ? (
-                          <input
-                            autoFocus
-                            value={cloudEditName}
-                            onChange={(e) => setCloudEditName(e.target.value)}
-                            onBlur={() => commitCloudRename(p)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') commitCloudRename(p);
-                              if (e.key === 'Escape') setCloudEditingId(null);
-                            }}
-                            onClick={(e) => e.stopPropagation()}
-                            className="flex-1 bg-white/10 text-white text-[12px] px-2 py-0.5 rounded border border-indigo-500/50 outline-none min-w-0"
-                          />
-                        ) : (
-                          <span className="flex-1 text-[12px] font-medium truncate">{p.name}</span>
-                        )}
-                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
-                          <button onClick={(e) => startCloudEdit(p, e)} className="p-0.5 rounded text-slate-500 hover:text-slate-200 transition-colors" title={t('cloud_rename_btn')}>
-                            <Pencil size={10} />
-                          </button>
-                          <button onClick={(e) => handleDeleteCloud(p, e)} className="p-0.5 rounded text-slate-500 hover:text-red-400 transition-colors" title={t('cloud_delete_btn')}>
-                            <Trash2 size={10} />
-                          </button>
-                        </div>
-                        {isActiveCloud && cloudEditingId !== p.id && <div className="w-1.5 h-1.5 rounded-full bg-indigo-400 flex-shrink-0" />}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </>
-          )}
-
-          {/* Local Drafts section */}
-          <div className="px-3 py-2 border-b border-white/[0.07] flex items-center justify-between">
-            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">{t('cloud_section_local')}</span>
-            <button
-              onClick={() => { if (confirmLeaveIfDirty()) { createProject(); setOpen(false); } }}
-              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-semibold transition-colors"
-            >
-              <Plus size={10} />
-              Новий
-            </button>
-          </div>
-
-          <div className="max-h-60 overflow-y-auto py-1">
-            {projects.map((p) => {
-              const isActiveLocal = activeProjectSource === 'local' && p.id === activeProjectId;
-              return (
-                <div
-                  key={p.id}
-                  onClick={() => { if (editingId !== p.id) handleSwitchLocal(p.id); }}
-                  className={`group flex items-center gap-2 px-3 py-2 cursor-pointer transition-colors ${
-                    isActiveLocal ? 'bg-indigo-600/20 text-indigo-300' : 'text-slate-300 hover:bg-white/5'
-                  }`}
-                >
-                  {editingId === p.id ? (
-                    <input
-                      autoFocus
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      onBlur={() => commitRename(p.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') commitRename(p.id);
-                        if (e.key === 'Escape') setEditingId(null);
-                      }}
-                      onClick={(e) => e.stopPropagation()}
-                      className="flex-1 bg-white/10 text-white text-[12px] px-2 py-0.5 rounded border border-indigo-500/50 outline-none min-w-0"
-                    />
-                  ) : (
-                    <span className="flex-1 min-w-0">
-                      <span className="block text-[12px] font-medium truncate">{p.name}</span>
-                      {isAuthenticated && (
-                        <span className="block text-[9px] text-slate-600 uppercase tracking-wide">{t('cloud_local_draft_badge')}</span>
-                      )}
-                    </span>
-                  )}
-
-                  <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
-                    {isAuthenticated && (
-                      <button
-                        onClick={(e) => handleImportLocal(p, e)}
-                        disabled={busyId === `import-${p.id}`}
-                        className="p-0.5 rounded text-slate-500 hover:text-indigo-300 transition-colors disabled:opacity-40"
-                        title={t('cloud_import_btn')}
-                      >
-                        {busyId === `import-${p.id}` ? <Loader2 size={10} className="animate-spin" /> : <UploadCloud size={10} />}
-                      </button>
-                    )}
-                    <button
-                      onClick={(e) => startEdit(p, e)}
-                      className="p-0.5 rounded text-slate-500 hover:text-slate-200 transition-colors"
-                      title="Перейменувати"
-                    >
-                      <Pencil size={10} />
-                    </button>
-                    {projects.length > 1 && (
-                      <button
-                        onClick={(e) => { e.stopPropagation(); deleteProject(p.id); }}
-                        className="p-0.5 rounded text-slate-500 hover:text-red-400 transition-colors"
-                        title="Видалити"
-                      >
-                        <Trash2 size={10} />
-                      </button>
-                    )}
-                  </div>
-
-                  {isActiveLocal && editingId !== p.id && (
-                    <div className="w-1.5 h-1.5 rounded-full bg-indigo-400 flex-shrink-0" />
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ── Main TopBar ───────────────────────────────────────────────────────────────
 export default function TopBar() {
   const {
@@ -601,7 +261,7 @@ export default function TopBar() {
     language, setLanguage,
     setShowStrategies,
     canvasBg, setCanvasBg,
-    activeProjectSource, cloudSaveStatus, cloudSaveConflict,
+    activeProjectSource, activeProjectId, cloudProjects, cloudSaveStatus, cloudSaveConflict,
   } = useStore();
 
   const t = useTranslation();
@@ -642,6 +302,21 @@ export default function TopBar() {
   // Swatch preview of current bg
   const bgIsGradient = canvasBg.includes('gradient');
 
+  // ADV-005-FIX-3 - the active strategy's type, limited to exactly the
+  // three the ticket authorizes (never "Historical", never inferred from
+  // age). Drives the badge replacing the old, cloud-only
+  // cloud_strategy_badge below.
+  const activeCloudStrategy = activeProjectSource === 'cloud' ? cloudProjects.find((p) => p.id === activeProjectId) : null;
+  const strategyType = classifyStrategyType({
+    activeProjectSource,
+    sourceLaunchAnalysisId: activeCloudStrategy?.sourceLaunchAnalysisId ?? null,
+  });
+  const strategyTypeKey = {
+    launch_studio_import: 'strategy_type_launch_studio_import',
+    manual: 'strategy_type_manual',
+    local_draft: 'cloud_local_draft_badge',
+  }[strategyType];
+
   return (
     <header className="h-14 flex-shrink-0 flex items-center px-4 gap-3 bg-[#0a0b1e] border-b border-white/[0.06] z-10">
       {/* Logo */}
@@ -655,13 +330,13 @@ export default function TopBar() {
         </div>
       </div>
 
-      {/* Project switcher (Cloud Projects / Local Drafts) */}
-      <ProjectSwitcher />
-
-      {/* ADV-003: ADVESER Projects - a separate, cross-product concept
-          from the Cloud Projects/Local Drafts above; see
-          AdveserProjectsSelector.jsx's own header comment. */}
-      <AdveserProjectsSelector />
+      {/* ADV-005-FIX-3: ONE unified Project -> Strategy context switcher,
+          replacing the two previously-independent selectors (Cloud
+          Projects/Local Drafts AND the separate ADVESER Projects menu)
+          that used to sit side by side here - see
+          ProjectStrategySwitcher.jsx's own header comment for the root
+          cause this fixes. */}
+      <ProjectStrategySwitcher />
 
       {/* Nav tabs */}
       <nav className="flex items-center gap-1 bg-white/[0.04] rounded-xl p-1 border border-white/[0.05]">
@@ -684,11 +359,16 @@ export default function TopBar() {
         })}
       </nav>
 
-      {/* Product pill */}
+      {/* ADV-005-FIX-3 - the product pill is a settings/details action,
+          not a selector: the ChevronDown this used to carry visually
+          implied a dropdown menu it never actually opened (it's a
+          single button that opens ProductSetupModal). A plain Settings
+          icon + explicit title replaces it - no behavior change. */}
       {productInfo.name && (
         <button
           onClick={() => setShowSetup(true)}
           className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.07] hover:border-indigo-500/30 transition-colors group"
+          title={t('product_settings_title')}
         >
           <div className="w-2 h-2 rounded-full bg-green-400 flex-shrink-0" />
           <span className="text-[12px] font-medium text-white group-hover:text-white transition-colors max-w-[120px] truncate">
@@ -697,20 +377,24 @@ export default function TopBar() {
           <span className="text-[10px] text-slate-400 hidden lg:inline">
             · {t(GOAL_KEYS[productInfo.goal] || 'goal_traffic')}
           </span>
-          <ChevronDown size={10} className="text-slate-400 group-hover:text-slate-200 transition-colors" />
+          <Settings size={10} className="text-slate-400 group-hover:text-slate-200 transition-colors" />
         </button>
       )}
 
-      {/* ADV-004-FIX-3 (requirement D) - a Cloud Strategy badge, always
-          shown whenever one is active, distinguishing it at a glance from
-          the Local Draft generation workflow Edit Product otherwise
-          implies (requirement 4's "the UI does not clearly distinguish
-          an imported, persisted Cloud Strategy from a new local strategy
-          generation workflow"). */}
-      {activeProjectSource === 'cloud' && (
-        <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/10 border border-cyan-500/20 text-[11px] font-semibold text-cyan-300">
-          <Cloud size={12} />
-          <span className="hidden sm:inline">{t('cloud_strategy_badge')}</span>
+      {/* ADV-005-FIX-3 - the strategy-type badge, limited to exactly the
+          three allowed types (never "Historical") - supersedes the old
+          cloud-only cloud_strategy_badge: a Local Draft now gets an
+          equally explicit badge instead of no badge at all. */}
+      {strategyTypeKey && (
+        <div
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold ${
+            activeProjectSource === 'cloud'
+              ? 'bg-cyan-500/10 border border-cyan-500/20 text-cyan-300'
+              : 'bg-white/[0.04] border border-white/[0.07] text-slate-400'
+          }`}
+        >
+          {activeProjectSource === 'cloud' ? <Cloud size={12} /> : <FolderOpen size={12} />}
+          <span className="hidden sm:inline">{t(strategyTypeKey)}</span>
         </div>
       )}
 

@@ -85,6 +85,11 @@ export function useOpenStrategyFromUrl() {
           productInfo: strategy.productInfo,
           aiSuggestions: strategy.aiSuggestions,
           updatedAt: strategy.updatedAt,
+          // ADV-005-FIX-3 - restores the correct ADVESER project context
+          // (not just the strategy/graph) for a direct `?strategy=<uuid>`
+          // open, per the ticket's own "opening a direct strategy URL
+          // must restore the correct project and strategy context."
+          projectId: strategy.projectId,
         });
         setState('ready');
       })

@@ -37,10 +37,23 @@ async function parseOrThrow(res) {
 // (store/components) translation that was previously done ad hoc at the
 // StrategiesModal.jsx call site - the new updateStrategy() needs the
 // same mapping, so it belongs here once rather than twice.
+//
+// ADV-005-FIX-3: project_id/source_launch_analysis_id are now mapped to
+// projectId/sourceLaunchAnalysisId the same way, defaulting to null
+// (never undefined) - this is what the unified Project -> Strategy
+// selector (ProjectStrategySwitcher.jsx) and useStore.js's loadStrategy
+// use to classify/scope a cloud strategy by its real project linkage.
 function toCamelStrategy(row) {
   if (!row) return row;
-  const { product_info, ai_suggestions, updated_at, ...rest } = row;
-  return { ...rest, productInfo: product_info, aiSuggestions: ai_suggestions, updatedAt: updated_at };
+  const { product_info, ai_suggestions, updated_at, project_id, source_launch_analysis_id, ...rest } = row;
+  return {
+    ...rest,
+    productInfo: product_info,
+    aiSuggestions: ai_suggestions,
+    updatedAt: updated_at,
+    projectId: project_id ?? null,
+    sourceLaunchAnalysisId: source_launch_analysis_id ?? null,
+  };
 }
 
 export async function listStrategies() {

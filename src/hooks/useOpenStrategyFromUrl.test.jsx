@@ -217,6 +217,75 @@ describe('useOpenStrategyFromUrl', () => {
       expect(useStore.getState().nodes).toEqual([{ id: 'b1' }]);
     });
   });
+
+  // ADV-005-FIX-3 - "opening a direct strategy URL must restore the
+  // correct project and strategy context," not just the graph.
+  describe('project context restoration (ADV-005-FIX-3)', () => {
+    it('a direct ?strategy=<uuid> URL for a strategy linked to an ADVESER project restores activeAdveserProjectId too, not just the graph', async () => {
+      setUrl('/?strategy=abc-123');
+      mockUseAuth.mockReturnValue({ status: 'authenticated' });
+      getStrategy.mockResolvedValue({
+        id: 'abc-123', nodes: [{ id: 'n1' }], edges: [], productInfo: { name: 'Real' }, aiSuggestions: null, updatedAt: 't1', projectId: 'adv-1',
+      });
+
+      const { result } = renderHook(() => useOpenStrategyFromUrl());
+      await waitFor(() => expect(result.current).toBe('ready'));
+      expect(useStore.getState().activeAdveserProjectId).toBe('adv-1');
+    });
+
+    it('a direct ?strategy=<uuid> URL for an UNLINKED strategy restores Personal / No Project (null), even if a previous tab/session left a stale value', async () => {
+      useStore.setState({ activeAdveserProjectId: 'stale-previous-project' });
+      setUrl('/?strategy=abc-123');
+      mockUseAuth.mockReturnValue({ status: 'authenticated' });
+      getStrategy.mockResolvedValue({
+        id: 'abc-123', nodes: [], edges: [], productInfo: {}, aiSuggestions: null, updatedAt: 't1', projectId: null,
+      });
+
+      const { result } = renderHook(() => useOpenStrategyFromUrl());
+      await waitFor(() => expect(result.current).toBe('ready'));
+      expect(useStore.getState().activeAdveserProjectId).toBeNull();
+    });
+
+    it('a missing/deleted strategy (404) never touches activeAdveserProjectId or the previously active graph', async () => {
+      useStore.setState({ activeAdveserProjectId: 'adv-keep-me', activeProjectId: 'keep-me-too', activeProjectSource: 'cloud' });
+      setUrl('/?strategy=deleted-id');
+      mockUseAuth.mockReturnValue({ status: 'authenticated' });
+      getStrategy.mockRejectedValue(new FakeStrategiesApiError(404, 'Strategy not found.'));
+
+      const { result } = renderHook(() => useOpenStrategyFromUrl());
+      await waitFor(() => expect(result.current).toBe('not-found'));
+      expect(useStore.getState().activeAdveserProjectId).toBe('adv-keep-me');
+      expect(useStore.getState().activeProjectId).toBe('keep-me-too');
+    });
+
+    // Browser back/forward: this app has no popstate listener (confirmed
+    // by inspection - App.jsx's URL-sync effect only ever WRITES the URL,
+    // never reads it after mount), so a same-SPA-session Back/Forward
+    // does not itself re-trigger a load. What back/forward (or a plain
+    // reload) DOES reliably do is land the browser on a URL carrying a
+    // different `?strategy=` id - exercised here as a fresh mount against
+    // that URL, which is this hook's actual contract and the honest
+    // boundary of what "preserve direct URLs... across back/forward"
+    // means without a history listener. Proves: a different URL after
+    // navigating back/forward correctly restores THAT strategy's own
+    // project/graph context, never a mix of the two.
+    it('a fresh mount against a different ?strategy= URL (what back/forward lands on) restores THAT strategy\'s own project context, not the previous one\'s', async () => {
+      setUrl('/?strategy=strategy-A');
+      mockUseAuth.mockReturnValue({ status: 'authenticated' });
+      getStrategy.mockResolvedValue({ id: 'strategy-A', nodes: [{ id: 'a1' }], edges: [], productInfo: { name: 'A' }, aiSuggestions: null, updatedAt: 'a-t1', projectId: 'adv-a' });
+      const first = renderHook(() => useOpenStrategyFromUrl());
+      await waitFor(() => expect(first.result.current).toBe('ready'));
+      expect(useStore.getState().activeAdveserProjectId).toBe('adv-a');
+      first.unmount();
+
+      setUrl('/?strategy=strategy-B');
+      getStrategy.mockResolvedValue({ id: 'strategy-B', nodes: [{ id: 'b1' }], edges: [], productInfo: { name: 'B' }, aiSuggestions: null, updatedAt: 'b-t1', projectId: null });
+      const second = renderHook(() => useOpenStrategyFromUrl());
+      await waitFor(() => expect(second.result.current).toBe('ready'));
+      expect(useStore.getState().activeProjectId).toBe('strategy-B');
+      expect(useStore.getState().activeAdveserProjectId).toBeNull();
+    });
+  });
 });
 
 // Reads the LIVE url directly (not the hook's captured ref) - used only to
