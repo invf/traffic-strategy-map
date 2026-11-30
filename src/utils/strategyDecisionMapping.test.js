@@ -777,3 +777,128 @@ describe('mapStrategyDecisionPackageToGraph - phase-aware layout (ADV-005-FIX-2)
     expect(byId['act-legacy'].position.y).toBe(byId['act-exec'].position.y);
   });
 });
+
+// ADV-005-FIX-2 (Final Dependency Direction Validation) - a
+// relatedChannelId is a STRATEGIC ASSOCIATION, not automatically a
+// chronological EXECUTION DEPENDENCY. These tests cover the correction
+// ticket's own verification checklist item by item: a discovery action
+// associated with a channel never presents that channel as its own
+// prerequisite; a discovery action that genuinely gates a later action
+// still does so through a real, preserved dependency edge; an explicit
+// cross-phase dependency is never discarded; a genuinely contradictory
+// phase assignment is flagged (never silently dropped or reversed); and
+// a historical v1/v2 package (no executionPhase field at all) keeps
+// working exactly as before.
+describe('mapStrategyDecisionPackageToGraph - dependency direction validation (ADV-005-FIX-2)', () => {
+  it('a discovery action associated with a channel gets an action -> channel edge (the research informs the decision), never a channel -> action edge (which would wrongly present the channel decision as a prerequisite to the research that is supposed to inform it)', () => {
+    const pkg = minimalPackage({
+      channelDecisions: [{ id: 'ch-0', channelId: 'paid_search', channelName: 'Paid Search', relatedObjectiveIds: [], priority: 'high', justification: { facts: [], assumptions: [] } }],
+      actions: [
+        { id: 'act-discovery', title: 'Determine budget ceiling', description: 'd', priority: 'high', executionPhase: 'discovery', relatedChannelId: 'ch-0', relatedHypothesisIds: [], dependsOnActionIds: [] },
+      ],
+    });
+    const { nodes, edges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(edges.some((e) => e.source === byId['act-discovery'].id && e.target === byId['ch-0'].id)).toBe(true);
+    expect(edges.some((e) => e.source === byId['ch-0'].id && e.target === byId['act-discovery'].id)).toBe(false);
+  });
+
+  it('a non-discovery (preparation/execution/validation/optimization) action associated with a channel keeps the ORIGINAL channel -> action direction - the channel decision genuinely is an execution prerequisite there', () => {
+    const pkg = minimalPackage({
+      channelDecisions: [{ id: 'ch-0', channelId: 'linkedin', channelName: 'LinkedIn', relatedObjectiveIds: [], priority: 'high', justification: { facts: [], assumptions: [] } }],
+      actions: [
+        { id: 'act-prep', title: 'P', description: 'd', priority: 'high', executionPhase: 'preparation', relatedChannelId: 'ch-0', relatedHypothesisIds: [], dependsOnActionIds: [] },
+      ],
+    });
+    const { nodes, edges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(edges.some((e) => e.source === byId['ch-0'].id && e.target === byId['act-prep'].id)).toBe(true);
+    expect(edges.some((e) => e.source === byId['act-prep'].id && e.target === byId['ch-0'].id)).toBe(false);
+  });
+
+  it('a discovery action that genuinely gates a later preparation action still produces a real, preserved dependsOnActionIds edge from discovery to the action it gates', () => {
+    const pkg = minimalPackage({
+      actions: [
+        { id: 'act-discovery', title: 'D', description: 'd', priority: 'high', executionPhase: 'discovery', relatedHypothesisIds: [], dependsOnActionIds: [] },
+        { id: 'act-prep', title: 'P', description: 'd', priority: 'high', executionPhase: 'preparation', relatedHypothesisIds: [], dependsOnActionIds: ['act-discovery'] },
+      ],
+    });
+    const { nodes, edges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(edges.some((e) => e.source === byId['act-discovery'].id && e.target === byId['act-prep'].id)).toBe(true);
+    expect(byId['act-discovery'].position.y).toBeLessThan(byId['act-prep'].position.y);
+  });
+
+  it('a cross-phase dependency that is NOT contradictory (a later-phase action depending on an earlier-phase one) is preserved with no phase-order diagnostic at all', () => {
+    const pkg = minimalPackage({
+      actions: [
+        { id: 'act-prep', title: 'P', description: 'd', priority: 'high', executionPhase: 'preparation', relatedHypothesisIds: [], dependsOnActionIds: [] },
+        { id: 'act-opt', title: 'O', description: 'd', priority: 'high', executionPhase: 'optimization', relatedHypothesisIds: [], dependsOnActionIds: ['act-prep'] },
+      ],
+    });
+    const { nodes, edges, diagnostics } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    const depEdge = edges.find((e) => e.source === byId['act-prep'].id && e.target === byId['act-opt'].id);
+    expect(depEdge).toBeTruthy();
+    expect(depEdge.data.phaseOrderConflict).toBeUndefined();
+    expect(diagnostics).toEqual([]);
+  });
+
+  it('a CONTRADICTORY phase assignment (an earlier-phase action declaring it depends on a later-phase action) still produces the real dependency edge, exactly as declared, and is never silently discarded or reversed - but IS flagged with a deterministic diagnostic and an edge-level phaseOrderConflict marker', () => {
+    const pkg = minimalPackage({
+      actions: [
+        { id: 'act-valid', title: 'V', description: 'd', priority: 'high', executionPhase: 'validation', relatedHypothesisIds: [], dependsOnActionIds: [] },
+        { id: 'act-discovery', title: 'D', description: 'd', priority: 'high', executionPhase: 'discovery', relatedHypothesisIds: [], dependsOnActionIds: ['act-valid'] },
+      ],
+    });
+    const { nodes, edges, diagnostics } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    // The real dependency edge is still built EXACTLY as declared:
+    // act-valid -> act-discovery, source unchanged, never dropped.
+    const depEdge = edges.find((e) => e.source === byId['act-valid'].id && e.target === byId['act-discovery'].id);
+    expect(depEdge).toBeTruthy();
+    expect(depEdge.data.phaseOrderConflict).toBe(true);
+    expect(diagnostics).toEqual([
+      { type: 'phase-order-conflict', decisionId: 'act-discovery', decisionPhase: 'discovery', dependsOnDecisionId: 'act-valid', dependsOnPhase: 'validation' },
+    ]);
+  });
+
+  it('a historical v1/v2 package (actions with no executionPhase field at all) maps cleanly: defaults to "execution" for both sides, keeps the ORIGINAL channel -> action direction, and raises no phase-order diagnostic', () => {
+    const pkg = minimalPackage({
+      schemaVersion: 1,
+      channelDecisions: [{ id: 'ch-0', channelId: 'linkedin', channelName: 'LinkedIn', relatedObjectiveIds: [], priority: 'high', justification: { facts: [], assumptions: [] } }],
+      actions: [
+        { id: 'act-legacy-a', title: 'A', description: 'd', priority: 'high', relatedChannelId: 'ch-0', relatedHypothesisIds: [], dependsOnActionIds: [] },
+        { id: 'act-legacy-b', title: 'B', description: 'd', priority: 'high', relatedHypothesisIds: [], dependsOnActionIds: ['act-legacy-a'] },
+      ],
+    });
+    const { nodes, edges, diagnostics } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(byId['act-legacy-a'].data.executionPhase).toBe('execution');
+    expect(edges.some((e) => e.source === byId['ch-0'].id && e.target === byId['act-legacy-a'].id)).toBe(true);
+    expect(edges.some((e) => e.source === byId['act-legacy-a'].id && e.target === byId['act-legacy-b'].id)).toBe(true);
+    expect(diagnostics).toEqual([]);
+  });
+
+  it('parallel channel branches: each channel\'s own discovery action points only at ITS OWN channel, never at an unrelated parallel channel, and no edge is fabricated or deleted across branches', () => {
+    const pkg = minimalPackage({
+      channelDecisions: [
+        { id: 'ch-linkedin', channelId: 'linkedin', channelName: 'LinkedIn', relatedObjectiveIds: [], priority: 'high', justification: { facts: [], assumptions: [] } },
+        { id: 'ch-paid-search', channelId: 'paid_search', channelName: 'Paid Search', relatedObjectiveIds: [], priority: 'medium', justification: { facts: [], assumptions: [] } },
+      ],
+      actions: [
+        { id: 'act-discovery-budget', title: 'Determine budget', description: 'd', priority: 'high', executionPhase: 'discovery', relatedChannelId: 'ch-paid-search', relatedHypothesisIds: [], dependsOnActionIds: [] },
+        { id: 'act-prep-linkedin', title: 'LinkedIn prep', description: 'd', priority: 'high', executionPhase: 'preparation', relatedChannelId: 'ch-linkedin', relatedHypothesisIds: [], dependsOnActionIds: [] },
+      ],
+    });
+    const { nodes, edges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(edges.some((e) => e.source === byId['act-discovery-budget'].id && e.target === byId['ch-paid-search'].id)).toBe(true);
+    expect(edges.some((e) => e.source === byId['act-discovery-budget'].id && e.target === byId['ch-linkedin'].id)).toBe(false);
+    expect(edges.some((e) => e.source === byId['ch-linkedin'].id && e.target === byId['act-prep-linkedin'].id)).toBe(true);
+    expect(edges.some((e) => e.source === byId['ch-paid-search'].id && e.target === byId['act-prep-linkedin'].id)).toBe(false);
+    // Exactly two edges total: one per channel-association, nothing extra.
+    expect(edges).toHaveLength(2);
+    expect(byId['ch-linkedin'].position.x).not.toBe(byId['ch-paid-search'].position.x);
+  });
+});

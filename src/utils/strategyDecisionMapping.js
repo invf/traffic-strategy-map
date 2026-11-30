@@ -41,6 +41,17 @@ function genEdgeId(sourceId, targetId) {
 // almost-always-empty bucket of its own.
 const ACTION_PHASE_BUCKETS = ['discovery', 'preparation', 'execution', 'validation', 'optimization'];
 
+// ADV-005-FIX-2 (Final Dependency Direction Validation) - the canonical
+// chronological order of the five real action phases, used ONLY to
+// detect a CONTRADICTION between an explicit dependsOnActionIds edge and
+// the two actions' own declared executionPhase (e.g. a 'discovery'
+// action listing a 'validation' action as something it depends on -
+// backwards relative to the phases both actions already declare). This
+// is a read-only diagnostic lookup, never a reordering: see
+// computeLayeredLayout's own header for why actual dependency edges are
+// never filtered, discarded or reversed by anything in this file.
+const ACTION_PHASE_ORDER_INDEX = new Map(ACTION_PHASE_BUCKETS.map((phase, i) => [phase, i]));
+
 // The bucket KEY for a node - plain nodeType for everything except
 // 'action', which is keyed by its (normalized) executionPhase instead so
 // it lands in the right phase bucket. Never a strategic decision -
@@ -349,6 +360,18 @@ export function mapStrategyDecisionPackageToGraph(pkg, exportId) {
   // channel -> experiment edge is never added "just because the field is
   // present" when the dependency graph already shows the same thing.
   const actionChannelByDecisionId = new Map();
+  // ADV-005-FIX-2 (Final Dependency Direction Validation) - lets the
+  // dependsOnActionIds edge below check the DEPENDED-ON action's own
+  // declared executionPhase against the dependent action's own phase,
+  // so a genuinely contradictory phase assignment can be flagged
+  // (never silently discarded or reversed - see the dependency loop
+  // below and ACTION_PHASE_ORDER_INDEX's own header).
+  const actionPhaseByDecisionId = new Map();
+  // Deterministic diagnostics for a contradictory phase assignment
+  // (e.g. a 'discovery' action declaring it dependsOnActionIds a
+  // 'validation' action) - additive only; every real dependency edge is
+  // still built exactly as declared regardless of what lands here.
+  const diagnostics = [];
 
   (pkg.objectives || []).forEach((o) => {
     const id = genNodeId();
@@ -427,6 +450,13 @@ export function mapStrategyDecisionPackageToGraph(pkg, exportId) {
     const id = genNodeId();
     nodeIdByDecisionId.set(a.id, id);
     actionChannelByDecisionId.set(a.id, a.relatedChannelId || null);
+    // ADV-005-FIX-2 - any of the six real phases, never restricted to
+    // just preparation/execution; defaults to 'execution' for a
+    // historical (v1/v2) action that never had this field at all.
+    // Computed once, up front, so both the node's own data AND the two
+    // dependency-direction corrections below read the exact same value.
+    const normalizedPhase = normalizeExecutionPhase(a.executionPhase);
+    actionPhaseByDecisionId.set(a.id, normalizedPhase);
     const hasChannelOrHypothesisLink = Boolean(a.relatedChannelId) || (a.relatedHypothesisIds || []).length > 0;
     // ADV-005-FIX-2 (owner correction) - "every action has a clear
     // connection to a strategic objective" is already satisfied whenever
@@ -446,10 +476,7 @@ export function mapStrategyDecisionPackageToGraph(pkg, exportId) {
         // depend on an EARLIER action in the same array, which by this
         // point in the forEach already has a real id in the map.
         dependencies: (a.dependsOnActionIds || []).map((depId) => nodeIdByDecisionId.get(depId)).filter(Boolean),
-        // ADV-005-FIX-2 - any of the six real phases, never restricted to
-        // just preparation/execution; defaults to 'execution' for a
-        // historical (v1/v2) action that never had this field at all.
-        executionPhase: normalizeExecutionPhase(a.executionPhase),
+        executionPhase: normalizedPhase,
         context: {
           why: relatedObjectiveStatement ? `Supports: ${relatedObjectiveStatement}` : '',
           product: '',
@@ -468,15 +495,57 @@ export function mapStrategyDecisionPackageToGraph(pkg, exportId) {
         },
       },
     });
+    // ADV-005-FIX-2 (Final Dependency Direction Validation) - a
+    // relatedChannelId is a STRATEGIC ASSOCIATION ("this action belongs
+    // to / informs this channel"), not automatically a chronological
+    // EXECUTION DEPENDENCY ("this action cannot start until the channel
+    // is decided"). For preparation/execution/validation/optimization
+    // actions those two really do coincide - you cannot execute a
+    // channel's plan before the channel itself is decided, so
+    // channel -> action is correct. A DISCOVERY action tied to a
+    // channel is the opposite case: its entire purpose is to inform
+    // that still-open channel decision, so presenting the channel as
+    // its prerequisite would be exactly backwards (and, visually, an
+    // upward edge from the channel band down into the discovery band
+    // above it). The edge is reversed to action -> channel in that one
+    // case - the discovery action is what feeds the decision, never
+    // the other way around - while the strategic association itself
+    // (which channel this action is about) is still fully preserved,
+    // just as an edge pointing the other direction.
     const relatedId = a.relatedChannelId ? nodeIdByDecisionId.get(a.relatedChannelId) : undefined;
-    if (relatedId) edges.push(makeEdge(relatedId, id));
+    if (relatedId) {
+      edges.push(normalizedPhase === 'discovery' ? makeEdge(id, relatedId) : makeEdge(relatedId, id));
+    }
     for (const hypId of a.relatedHypothesisIds || []) {
       const sourceId = nodeIdByDecisionId.get(hypId);
       if (sourceId) edges.push(makeEdge(sourceId, id));
     }
+    // Explicit, author-declared execution dependencies. "Do not
+    // silently discard or reverse real dependencies" - this edge is
+    // ALWAYS built exactly as declared, even when it contradicts the
+    // two actions' own phase order (e.g. an earlier-phase action
+    // declaring a dependency on a later-phase one). A contradiction is
+    // only ever flagged, via a deterministic diagnostic entry plus a
+    // non-authoritative data.phaseOrderConflict marker on the edge
+    // itself (for a UI to surface, e.g. a warning indicator) - never
+    // acted on by this file, which makes no strategic decision of its
+    // own either way.
     for (const depId of a.dependsOnActionIds || []) {
       const sourceId = nodeIdByDecisionId.get(depId);
-      if (sourceId) edges.push(makeEdge(sourceId, id));
+      if (!sourceId) continue;
+      const depPhase = actionPhaseByDecisionId.get(depId);
+      const isPhaseOrderConflict =
+        depPhase !== undefined && ACTION_PHASE_ORDER_INDEX.get(depPhase) > ACTION_PHASE_ORDER_INDEX.get(normalizedPhase);
+      if (isPhaseOrderConflict) {
+        diagnostics.push({
+          type: 'phase-order-conflict',
+          decisionId: a.id,
+          decisionPhase: normalizedPhase,
+          dependsOnDecisionId: depId,
+          dependsOnPhase: depPhase,
+        });
+      }
+      edges.push(makeEdge(sourceId, id, isPhaseOrderConflict ? { phaseOrderConflict: true } : undefined));
     }
     // ADV-005-FIX-2 (owner correction) - "avoid a redundant objective-to-
     // action edge when a meaningful path already exists through the
@@ -540,17 +609,23 @@ export function mapStrategyDecisionPackageToGraph(pkg, exportId) {
     }
   });
 
-  return { nodes: computeLayeredLayout(nodes, edges), edges };
+  // diagnostics is purely additive - every existing caller destructures
+  // only { nodes, edges } and is unaffected by this extra field.
+  return { nodes: computeLayeredLayout(nodes, edges), edges, diagnostics };
 }
 
-function makeEdge(sourceId, targetId) {
+// ADV-005-FIX-2 (Final Dependency Direction Validation) - extraEdgeData
+// is ONLY ever used to attach a non-authoritative diagnostic flag
+// (phaseOrderConflict) to an edge that is otherwise built and kept
+// exactly as it always was; it never changes source/target/type.
+function makeEdge(sourceId, targetId, extraEdgeData) {
   return {
     id: genEdgeId(sourceId, targetId),
     source: sourceId,
     target: targetId,
     type: 'custom',
     animated: false,
-    data: { edgeStyle: 'sequence', pathType: 'smoothstep' },
+    data: { edgeStyle: 'sequence', pathType: 'smoothstep', ...extraEdgeData },
   };
 }
 
