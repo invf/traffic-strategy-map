@@ -605,7 +605,13 @@ const nd = (nodeType, label, extraData = {}) => ({
   color: NODE_TYPES_CONFIG[nodeType]?.color,
   description: '',
   context: { why: '', product: '', audience: '', expectedResult: '' },
-  actionPlan: { todo: '', tools: '', kpi: '', deadline: '', executionStatus: 'pending', actionItems: [], plannedTimeframe: null },
+  actionPlan: {
+    todo: '', tools: '', kpi: '', deadline: '', executionStatus: 'pending', actionItems: [], plannedTimeframe: null,
+    // ADV-005-FIX-2 - "how you know this is actually done," distinct from
+    // the KPI (what you MEASURE) and the deadline (WHEN) - new, optional,
+    // additive field, same convention as actionItems/plannedTimeframe.
+    completionCriteria: '',
+  },
   comments: [],
   dependencies: [],
   sourceDecisionRef: null,
@@ -617,6 +623,13 @@ const nd = (nodeType, label, extraData = {}) => ({
   // hand-created channel node, same predictable-shape convention as
   // every other optional field here.
   channelId: null,
+  // ADV-005-FIX-2 - one of 'discovery'|'strategy'|'preparation'|
+  // 'execution'|'validation'|'optimization' for an imported 'action'
+  // node (see strategyDecisionMapping.js); null for every other node
+  // type and for any hand-created action, same predictable-shape
+  // convention as channelId above. Drives the layout's phase-aware
+  // sub-columns - never a strategic decision in itself.
+  executionPhase: null,
   ...extraData,
 });
 

@@ -33,27 +33,60 @@ function genEdgeId(sourceId, targetId) {
   return `e_${sourceId}_${targetId}`;
 }
 
-const COLUMN_X = { idea: 40, channel: 360, hypothesis: 680, action: 1000, test: 1320 };
+// ADV-005-FIX-2 - 'action' nodes are split into phase-based sub-columns
+// (see columnKeyFor/LAYOUT_COLUMN_ORDER below) instead of one shared
+// column, so "Channel -> Preparation -> Execution -> Validation" is a
+// real, visible left-to-right progression rather than everything piled
+// into a single "action" strip. Any phase OTHER than these five
+// (currently only the rare 'strategy' value) folds into the 'execution'
+// bucket - the nearest sensible column - rather than adding a sixth,
+// almost-always-empty column of its own.
+const ACTION_PHASE_SUBCOLUMNS = ['discovery', 'preparation', 'execution', 'validation', 'optimization'];
+const COLUMN_X = {
+  idea: 40,
+  channel: 360,
+  'action:discovery': 680,
+  hypothesis: 1000,
+  'action:preparation': 1320,
+  'action:execution': 1640,
+  test: 1960,
+  'action:validation': 2280,
+  'action:optimization': 2600,
+};
 const ROW_Y_STEP = 160;
 
-// ADV-005 - Structured Graph Layout. Strategic Objective -> Channel ->
-// Preparation (Hypotheses/Actions) -> Experiments -> Evaluation (results,
-// added later, organically - never synthesized here). Investigated
-// whether an existing layout library was needed first: no - this project
-// already only uses React Flow's own node/position model directly (no
-// dagre/elkjs in package.json, per FIX-2's own "no heavy new layout
-// dependency" precedent), and a standard layered-DAG barycenter heuristic
-// is well within what a ~40-line pure function can do correctly.
+// The column KEY for a node - plain nodeType for everything except
+// 'action', which is keyed by its (normalized) executionPhase instead so
+// it lands in the right phase sub-column. Never a strategic decision -
+// purely a lookup into an ALREADY-decided field.
+function columnKeyFor(node) {
+  if (node.data.nodeType !== 'action') return node.data.nodeType;
+  const phase = node.data.executionPhase;
+  return `action:${ACTION_PHASE_SUBCOLUMNS.includes(phase) ? phase : 'execution'}`;
+}
+
+// ADV-005 (extended by ADV-005-FIX-2) - Structured, phase-aware Graph
+// Layout. Strategic Objective -> Channel Selection -> Discovery ->
+// Preparation -> Channel Execution -> Validation (experiments, then
+// validation-phase actions) -> Optimization. Results/next-steps are
+// never synthesized here (nothing has executed yet at import time) -
+// they're added later, organically. Investigated whether an existing
+// layout library was needed first: no - this project already only uses
+// React Flow's own node/position model directly (no dagre/elkjs in
+// package.json, per FIX-2's own "no heavy new layout dependency"
+// precedent), and a standard layered-DAG barycenter heuristic is well
+// within what a pure function can do correctly.
 //
 // Runs as a single pass AFTER every node/edge in this import has been
 // built (mapStrategyDecisionPackageToGraph calls this right before
-// returning) - operates purely on the abstract node/edge shape, not on
-// StrategyDecisionPackage-specific fields, so it makes no strategic
-// decision of its own: it only ever reads relationships (edges) the
-// mapper ABOVE already decided, same "deterministic, never re-planning"
-// discipline as the rest of this file.
+// returning) - operates purely on the abstract node/edge shape plus the
+// already-decided executionPhase field, not on any OTHER
+// StrategyDecisionPackage-specific field, so it makes no strategic
+// decision of its own: it only ever reads relationships (edges) and
+// classifications the mapper ABOVE already decided, same "deterministic,
+// never re-planning" discipline as the rest of this file.
 //
-// Per column (nodeType), left to right in strategic order:
+// Per column (see columnKeyFor), left to right in the order below:
 //   - A node's desired row is the AVERAGE row of its predecessors (nodes
 //     with an edge pointing INTO it) that are already positioned in an
 //     EARLIER column - the standard barycenter heuristic, which both
@@ -66,12 +99,24 @@ const ROW_Y_STEP = 160;
 //     order - "avoid long disconnected chains without clear strategic
 //     context" by keeping the unanchored ones visually separate rather
 //     than randomly interleaved among properly-grouped ones.
-// Fully deterministic: the same nodes/edges always produce the same
-// positions, and "support graphs with multiple channels and different
-// numbers of actions" falls out naturally (no fixed-size assumptions
-// anywhere - a channel with 1 action and one with 6 both just get as
-// many rows as they need).
-const LAYOUT_COLUMN_ORDER = ['idea', 'channel', 'hypothesis', 'action', 'test'];
+// Fully deterministic: the same nodes/edges/phases always produce the
+// same positions. "Only render phases containing justified nodes" needs
+// no special handling at all - a phase with zero actions simply never
+// has any node land in that column; there is no separate phase-header
+// node to ever synthesize as filler. "Support graphs with multiple
+// channels and different numbers of actions" falls out naturally too (no
+// fixed-size assumptions anywhere).
+const LAYOUT_COLUMN_ORDER = [
+  'idea',
+  'channel',
+  'action:discovery',
+  'hypothesis',
+  'action:preparation',
+  'action:execution',
+  'test',
+  'action:validation',
+  'action:optimization',
+];
 
 function computeLayeredLayout(nodes, edges) {
   const predecessorsOf = new Map();
@@ -83,7 +128,7 @@ function computeLayeredLayout(nodes, edges) {
   const rowById = new Map();
 
   for (const column of LAYOUT_COLUMN_ORDER) {
-    const colNodes = nodes.filter((n) => n.data.nodeType === column);
+    const colNodes = nodes.filter((n) => columnKeyFor(n) === column);
     const keyed = colNodes.map((n, originalIndex) => {
       const anchoredPreds = (predecessorsOf.get(n.id) || []).filter((pid) => rowById.has(pid));
       const hasAnchor = anchoredPreds.length > 0;
@@ -96,7 +141,7 @@ function computeLayeredLayout(nodes, edges) {
 
   return nodes.map((n) => ({
     ...n,
-    position: { x: COLUMN_X[n.data.nodeType] ?? 40, y: 40 + (rowById.get(n.id) ?? 0) * ROW_Y_STEP },
+    position: { x: COLUMN_X[columnKeyFor(n)] ?? 40, y: 40 + (rowById.get(n.id) ?? 0) * ROW_Y_STEP },
   }));
 }
 
@@ -159,7 +204,7 @@ function baseNodeData(nodeType, label, description, priority, status, exportId, 
     priority,
     description,
     context: { why: '', product: '', audience: '', expectedResult: '' },
-    actionPlan: { todo: '', tools: '', kpi: '', deadline: '', executionStatus: 'pending', actionItems: [], plannedTimeframe: null },
+    actionPlan: { todo: '', tools: '', kpi: '', deadline: '', executionStatus: 'pending', actionItems: [], plannedTimeframe: null, completionCriteria: '' },
     comments: [],
     dependencies: [],
     sourceDecisionRef: { exportId, decisionId, decisionType },
@@ -169,7 +214,22 @@ function baseNodeData(nodeType, label, description, priority, status, exportId, 
     // why this is a universal, predictable-shape field rather than one
     // only 'channel' nodes happen to carry.
     channelId: null,
+    // ADV-005-FIX-2 - null for every node except a mapped 'action' node
+    // (overridden explicitly where that's built below) - same
+    // predictable-shape convention as channelId above.
+    executionPhase: null,
   };
+}
+
+// ADV-005-FIX-2 - the only validation gate on executionPhase this side
+// ever needs: a value outside the six real phases (should not happen -
+// Launch Studio's own buildStrategyDecisionPackage already defaults a
+// malformed one to 'execution' - but a HISTORICAL v1/v2 package simply
+// never has this field at all) falls back to 'execution', the same
+// safety net, never trusted blindly either way.
+const EXECUTION_PHASE_VALUES = new Set(['discovery', 'strategy', 'preparation', 'execution', 'validation', 'optimization']);
+function normalizeExecutionPhase(phase) {
+  return EXECUTION_PHASE_VALUES.has(phase) ? phase : 'execution';
 }
 
 // ADV-005 - every statement is labeled by what it actually is (a fact vs
@@ -320,6 +380,14 @@ export function mapStrategyDecisionPackageToGraph(pkg, exportId) {
   (pkg.actions || []).forEach((a) => {
     const id = genNodeId();
     nodeIdByDecisionId.set(a.id, id);
+    const hasChannelOrHypothesisLink = Boolean(a.relatedChannelId) || (a.relatedHypothesisIds || []).length > 0;
+    // ADV-005-FIX-2 (owner correction) - "every action has a clear
+    // connection to a strategic objective" is already satisfied whenever
+    // a meaningful path exists through its channel/hypothesis (both of
+    // which themselves connect back to an objective) - context.why only
+    // names the objective directly for a genuinely standalone action,
+    // never redundantly when that path already exists.
+    const relatedObjectiveStatement = !hasChannelOrHypothesisLink ? objectiveStatementById.get(a.relatedObjectiveId) : undefined;
     nodes.push({
       id,
       type: 'custom',
@@ -331,6 +399,16 @@ export function mapStrategyDecisionPackageToGraph(pkg, exportId) {
         // depend on an EARLIER action in the same array, which by this
         // point in the forEach already has a real id in the map.
         dependencies: (a.dependsOnActionIds || []).map((depId) => nodeIdByDecisionId.get(depId)).filter(Boolean),
+        // ADV-005-FIX-2 - any of the six real phases, never restricted to
+        // just preparation/execution; defaults to 'execution' for a
+        // historical (v1/v2) action that never had this field at all.
+        executionPhase: normalizeExecutionPhase(a.executionPhase),
+        context: {
+          why: relatedObjectiveStatement ? `Supports: ${relatedObjectiveStatement}` : '',
+          product: '',
+          audience: '',
+          expectedResult: a.expectedDeliverable || '',
+        },
         actionPlan: {
           todo: a.title,
           tools: '',
@@ -339,6 +417,7 @@ export function mapStrategyDecisionPackageToGraph(pkg, exportId) {
           executionStatus: 'pending',
           actionItems: [a.title],
           plannedTimeframe: a.plannedTimeframe || null,
+          completionCriteria: a.completionCriteria || '',
         },
       },
     });
@@ -351,6 +430,15 @@ export function mapStrategyDecisionPackageToGraph(pkg, exportId) {
     for (const depId of a.dependsOnActionIds || []) {
       const sourceId = nodeIdByDecisionId.get(depId);
       if (sourceId) edges.push(makeEdge(sourceId, id));
+    }
+    // ADV-005-FIX-2 (owner correction) - "avoid a redundant objective-to-
+    // action edge when a meaningful path already exists through the
+    // channel" - this direct edge is ONLY ever drawn for a genuinely
+    // standalone action (no channel, no hypothesis), never manufactured
+    // for visual symmetry when one of those already connects it back.
+    if (!hasChannelOrHypothesisLink && a.relatedObjectiveId) {
+      const objSourceId = nodeIdByDecisionId.get(a.relatedObjectiveId);
+      if (objSourceId) edges.push(makeEdge(objSourceId, id));
     }
   });
 
@@ -371,6 +459,14 @@ export function mapStrategyDecisionPackageToGraph(pkg, exportId) {
     for (const actId of e.relatedActionIds || []) {
       const sourceId = nodeIdByDecisionId.get(actId);
       if (sourceId) edges.push(makeEdge(sourceId, id));
+    }
+    // ADV-005-FIX-2 - a hypothesis never connects to a channel directly in
+    // this schema, so there is no existing path from an experiment to the
+    // channel it validates without this - never redundant, always a
+    // genuinely new, useful link when the package provides one.
+    if (e.relatedChannelId) {
+      const channelSourceId = nodeIdByDecisionId.get(e.relatedChannelId);
+      if (channelSourceId) edges.push(makeEdge(channelSourceId, id));
     }
   });
 

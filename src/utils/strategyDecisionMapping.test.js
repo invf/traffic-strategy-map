@@ -538,3 +538,190 @@ describe('mapStrategyDecisionPackageToGraph - structured graph layout (ADV-005)'
     expect(Math.abs(byDecisionId['exp-0'].position.y - byDecisionId['act-0'].position.y)).toBeLessThanOrEqual(160);
   });
 });
+
+// ADV-005-FIX-2 - Execution-First Strategy Graph: executionPhase on
+// actions (all six phases, never restricted to prep/execution), and the
+// new deliverable/completion-criteria fields.
+describe('mapStrategyDecisionPackageToGraph - execution phases (ADV-005-FIX-2)', () => {
+  const phases = ['discovery', 'strategy', 'preparation', 'execution', 'validation', 'optimization'];
+
+  it.each(phases)('carries an explicit executionPhase (%s) straight through onto the action node', (phase) => {
+    const pkg = minimalPackage({
+      actions: [{ id: 'act-0', title: 'A', description: 'd', priority: 'high', executionPhase: phase, relatedHypothesisIds: [], dependsOnActionIds: [] }],
+    });
+    const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const actionNode = nodes.find((n) => n.data.sourceDecisionRef.decisionId === 'act-0');
+    expect(actionNode.data.executionPhase).toBe(phase);
+  });
+
+  it('defaults executionPhase to "execution" when the field is missing entirely (historical v1/v2 package)', () => {
+    const pkg = minimalPackage({
+      actions: [{ id: 'act-0', title: 'A', description: 'd', priority: 'high', relatedHypothesisIds: [], dependsOnActionIds: [] }],
+    });
+    const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const actionNode = nodes.find((n) => n.data.sourceDecisionRef.decisionId === 'act-0');
+    expect(actionNode.data.executionPhase).toBe('execution');
+  });
+
+  it('defaults executionPhase to "execution" when the field is malformed (not one of the six real values)', () => {
+    const pkg = minimalPackage({
+      actions: [{ id: 'act-0', title: 'A', description: 'd', priority: 'high', executionPhase: 'not-a-real-phase', relatedHypothesisIds: [], dependsOnActionIds: [] }],
+    });
+    const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const actionNode = nodes.find((n) => n.data.sourceDecisionRef.decisionId === 'act-0');
+    expect(actionNode.data.executionPhase).toBe('execution');
+  });
+
+  it('every non-action node always has executionPhase: null, never inheriting the action convention', () => {
+    const pkg = minimalPackage({
+      objectives: [{ id: 'obj-0', statement: 'X', priority: 'high', justification: { facts: [], assumptions: [] } }],
+      channelDecisions: [{ id: 'ch-0', channelId: 'linkedin', channelName: 'LinkedIn', relatedObjectiveIds: [], priority: 'high', justification: { facts: [], assumptions: [] } }],
+      hypotheses: [{ id: 'hyp-0', statement: 'H', relatedObjectiveIds: [], confidence: 'medium', evidence: [] }],
+      experiments: [{ id: 'exp-0', title: 'E', hypothesisId: 'hyp-0', method: 'm', successCriteria: 's', relatedActionIds: [] }],
+    });
+    const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    expect(nodes.every((n) => n.data.nodeType === 'action' || n.data.executionPhase === null)).toBe(true);
+  });
+
+  it('carries completionCriteria into actionPlan.completionCriteria when provided, and leaves it empty when absent', () => {
+    const pkg = minimalPackage({
+      actions: [
+        { id: 'act-0', title: 'A', description: 'd', priority: 'high', completionCriteria: 'All 3 posts published', relatedHypothesisIds: [], dependsOnActionIds: [] },
+        { id: 'act-1', title: 'B', description: 'd', priority: 'high', relatedHypothesisIds: [], dependsOnActionIds: [] },
+      ],
+    });
+    const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(byId['act-0'].data.actionPlan.completionCriteria).toBe('All 3 posts published');
+    expect(byId['act-1'].data.actionPlan.completionCriteria).toBe('');
+  });
+
+  it('carries expectedDeliverable into context.expectedResult when provided', () => {
+    const pkg = minimalPackage({
+      actions: [{ id: 'act-0', title: 'A', description: 'd', priority: 'high', expectedDeliverable: '3 published posts with screenshots', relatedHypothesisIds: [], dependsOnActionIds: [] }],
+    });
+    const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const actionNode = nodes.find((n) => n.data.sourceDecisionRef.decisionId === 'act-0');
+    expect(actionNode.data.context.expectedResult).toBe('3 published posts with screenshots');
+  });
+});
+
+// ADV-005-FIX-2 (owner correction) - "avoid a redundant objective-to-
+// action edge when a meaningful path already exists through the
+// channel [or hypothesis]."
+describe('mapStrategyDecisionPackageToGraph - redundant objective edge avoidance (ADV-005-FIX-2 owner correction)', () => {
+  it('does NOT draw a direct objective-to-action edge when the action already has a channel link', () => {
+    const pkg = minimalPackage({
+      objectives: [{ id: 'obj-0', statement: 'Grow signups', priority: 'high', justification: { facts: [], assumptions: [] } }],
+      channelDecisions: [{ id: 'ch-0', channelId: 'linkedin', channelName: 'LinkedIn', relatedObjectiveIds: ['obj-0'], priority: 'high', justification: { facts: [], assumptions: [] } }],
+      actions: [{ id: 'act-0', title: 'A', description: 'd', priority: 'high', relatedChannelId: 'ch-0', relatedObjectiveId: 'obj-0', relatedHypothesisIds: [], dependsOnActionIds: [] }],
+    });
+    const { nodes, edges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(edges.some((e) => e.source === byId['obj-0'].id && e.target === byId['act-0'].id)).toBe(false);
+    expect(byId['act-0'].data.context.why).toBe(''); // no redundant "Supports:" line either
+  });
+
+  it('does NOT draw a direct objective-to-action edge when the action already has a hypothesis link', () => {
+    const pkg = minimalPackage({
+      objectives: [{ id: 'obj-0', statement: 'Grow signups', priority: 'high', justification: { facts: [], assumptions: [] } }],
+      hypotheses: [{ id: 'hyp-0', statement: 'H', relatedObjectiveIds: ['obj-0'], confidence: 'medium', evidence: [] }],
+      actions: [{ id: 'act-0', title: 'A', description: 'd', priority: 'high', relatedHypothesisIds: ['hyp-0'], relatedObjectiveId: 'obj-0', dependsOnActionIds: [] }],
+    });
+    const { nodes, edges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(edges.some((e) => e.source === byId['obj-0'].id && e.target === byId['act-0'].id)).toBe(false);
+  });
+
+  it('DOES draw a direct objective-to-action edge for a genuinely standalone action (no channel, no hypothesis)', () => {
+    const pkg = minimalPackage({
+      objectives: [{ id: 'obj-0', statement: 'Grow signups', priority: 'high', justification: { facts: [], assumptions: [] } }],
+      actions: [{ id: 'act-0', title: 'A', description: 'd', priority: 'high', relatedObjectiveId: 'obj-0', relatedHypothesisIds: [], dependsOnActionIds: [] }],
+    });
+    const { nodes, edges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(edges.some((e) => e.source === byId['obj-0'].id && e.target === byId['act-0'].id)).toBe(true);
+    expect(byId['act-0'].data.context.why).toBe('Supports: Grow signups');
+  });
+});
+
+// ADV-005-FIX-2 - a hypothesis never connects to a channel directly in
+// this schema, so an experiment's own relatedChannelId is the only path
+// from a validation experiment back to the channel it validates.
+describe('mapStrategyDecisionPackageToGraph - experiment relatedChannelId edge (ADV-005-FIX-2)', () => {
+  it('creates an edge from the related channel to the experiment/test node when relatedChannelId is provided', () => {
+    const pkg = minimalPackage({
+      channelDecisions: [{ id: 'ch-0', channelId: 'linkedin', channelName: 'LinkedIn', relatedObjectiveIds: [], priority: 'high', justification: { facts: [], assumptions: [] } }],
+      hypotheses: [{ id: 'hyp-0', statement: 'H', relatedObjectiveIds: [], confidence: 'medium', evidence: [] }],
+      experiments: [{ id: 'exp-0', title: 'E', hypothesisId: 'hyp-0', method: 'm', successCriteria: 's', relatedActionIds: [], relatedChannelId: 'ch-0' }],
+    });
+    const { nodes, edges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(edges.some((e) => e.source === byId['ch-0'].id && e.target === byId['exp-0'].id)).toBe(true);
+  });
+
+  it('omits the channel edge entirely when the experiment has no relatedChannelId (never fabricated)', () => {
+    const pkg = minimalPackage({
+      channelDecisions: [{ id: 'ch-0', channelId: 'linkedin', channelName: 'LinkedIn', relatedObjectiveIds: [], priority: 'high', justification: { facts: [], assumptions: [] } }],
+      hypotheses: [{ id: 'hyp-0', statement: 'H', relatedObjectiveIds: [], confidence: 'medium', evidence: [] }],
+      experiments: [{ id: 'exp-0', title: 'E', hypothesisId: 'hyp-0', method: 'm', successCriteria: 's', relatedActionIds: [] }],
+    });
+    const { nodes, edges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(edges.some((e) => e.source === byId['ch-0'].id && e.target === byId['exp-0'].id)).toBe(false);
+  });
+});
+
+// ADV-005-FIX-2 - phase-aware layout: distinct action sub-columns per
+// phase, deterministic, no filler for an empty phase, and backward
+// compatible with a v1/v2 action that never had executionPhase at all.
+describe('mapStrategyDecisionPackageToGraph - phase-aware layout (ADV-005-FIX-2)', () => {
+  it('places actions in different execution phases at different x columns, in phase order left to right', () => {
+    const pkg = minimalPackage({
+      actions: [
+        { id: 'act-discovery', title: 'D', description: 'd', priority: 'high', executionPhase: 'discovery', relatedHypothesisIds: [], dependsOnActionIds: [] },
+        { id: 'act-prep', title: 'P', description: 'd', priority: 'high', executionPhase: 'preparation', relatedHypothesisIds: [], dependsOnActionIds: [] },
+        { id: 'act-exec', title: 'E', description: 'd', priority: 'high', executionPhase: 'execution', relatedHypothesisIds: [], dependsOnActionIds: [] },
+        { id: 'act-valid', title: 'V', description: 'd', priority: 'high', executionPhase: 'validation', relatedHypothesisIds: [], dependsOnActionIds: [] },
+        { id: 'act-opt', title: 'O', description: 'd', priority: 'high', executionPhase: 'optimization', relatedHypothesisIds: [], dependsOnActionIds: [] },
+      ],
+    });
+    const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    const xs = ['act-discovery', 'act-prep', 'act-exec', 'act-valid', 'act-opt'].map((id) => byId[id].position.x);
+    expect(new Set(xs).size).toBe(5); // five distinct columns
+    for (let i = 1; i < xs.length; i += 1) expect(xs[i]).toBeGreaterThan(xs[i - 1]); // left to right, in phase order
+  });
+
+  it('folds a "strategy"-phase action into the same column as "execution" (the safe fallback bucket), never a 6th column', () => {
+    const pkg = minimalPackage({
+      actions: [
+        { id: 'act-strategy', title: 'S', description: 'd', priority: 'high', executionPhase: 'strategy', relatedHypothesisIds: [], dependsOnActionIds: [] },
+        { id: 'act-exec', title: 'E', description: 'd', priority: 'high', executionPhase: 'execution', relatedHypothesisIds: [], dependsOnActionIds: [] },
+      ],
+    });
+    const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(byId['act-strategy'].position.x).toBe(byId['act-exec'].position.x);
+  });
+
+  it('an empty phase (no actions at all in that phase) never produces any placeholder/filler node - only phases with real actions appear', () => {
+    const pkg = minimalPackage({
+      actions: [{ id: 'act-exec', title: 'E', description: 'd', priority: 'high', executionPhase: 'execution', relatedHypothesisIds: [], dependsOnActionIds: [] }],
+    });
+    const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    expect(nodes).toHaveLength(1); // no discovery/preparation/validation/optimization filler of any kind
+  });
+
+  it('backward compatibility: a v1/v2 action with no executionPhase at all lands in the same column as an explicit "execution" action', () => {
+    const pkg = minimalPackage({
+      actions: [
+        { id: 'act-legacy', title: 'L', description: 'd', priority: 'high', relatedHypothesisIds: [], dependsOnActionIds: [] },
+        { id: 'act-exec', title: 'E', description: 'd', priority: 'high', executionPhase: 'execution', relatedHypothesisIds: [], dependsOnActionIds: [] },
+      ],
+    });
+    const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(byId['act-legacy'].position.x).toBe(byId['act-exec'].position.x);
+  });
+});
