@@ -140,11 +140,11 @@ describe('mapStrategyDecisionPackageToGraph - representative multi-channel fixtu
     expect(nodes.every((n) => n.data.nodeType !== 'result' && n.data.nodeType !== 'nextStep')).toBe(true);
   });
 
-  it('the selective discovery action is phase-tagged "discovery" and sits in an earlier column than the preparation it unblocks', () => {
+  it('the selective discovery action is phase-tagged "discovery" and sits in an earlier band (visually ABOVE) than the preparation it unblocks - never downstream of the decision it gates', () => {
     const { nodes } = mapFixture();
     const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
     expect(byId['act-discovery-budget'].data.executionPhase).toBe('discovery');
-    expect(byId['act-discovery-budget'].position.x).toBeLessThan(byId['act-prep-paid-search'].position.x);
+    expect(byId['act-discovery-budget'].position.y).toBeLessThan(byId['act-prep-paid-search'].position.y);
   });
 
   it('the paid-search preparation action has a real dependency edge from the discovery action it is actually gated on', () => {
@@ -170,11 +170,20 @@ describe('mapStrategyDecisionPackageToGraph - representative multi-channel fixtu
     expect(byId['act-prep-paid-search'].data.dependencies).not.toContain(byId['act-exec-linkedin'].id);
   });
 
-  it('both validation experiments connect to their own channel via relatedChannelId, never a fabricated cross-channel link', () => {
+  it('each validation experiment is connected back to its own channel through the real action dependency path, never a fabricated or redundant direct edge, and never a cross-channel link', () => {
     const { nodes, edges } = mapFixture();
     const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
-    expect(edges.some((e) => e.source === byId['ch-linkedin'].id && e.target === byId['exp-linkedin-voice'].id)).toBe(true);
-    expect(edges.some((e) => e.source === byId['ch-paid-search'].id && e.target === byId['exp-paid-search-cpa'].id)).toBe(true);
+    // Both experiments' relatedActionIds already belong to the SAME
+    // channel their relatedChannelId names, so channel -> action ->
+    // experiment already shows the relationship - the direct
+    // channel -> experiment edge is redundant and correctly omitted
+    // (ADV-005-FIX-2 Final Graph Layout Correction).
+    expect(edges.some((e) => e.source === byId['ch-linkedin'].id && e.target === byId['exp-linkedin-voice'].id)).toBe(false);
+    expect(edges.some((e) => e.source === byId['ch-paid-search'].id && e.target === byId['exp-paid-search-cpa'].id)).toBe(false);
+    // The real, indirect path is still fully there.
+    expect(edges.some((e) => e.source === byId['act-exec-linkedin'].id && e.target === byId['exp-linkedin-voice'].id)).toBe(true);
+    expect(edges.some((e) => e.source === byId['act-exec-paid-search'].id && e.target === byId['exp-paid-search-cpa'].id)).toBe(true);
+    // Never a fabricated cross-channel link either.
     expect(edges.some((e) => e.source === byId['ch-linkedin'].id && e.target === byId['exp-paid-search-cpa'].id)).toBe(false);
     expect(edges.some((e) => e.source === byId['ch-paid-search'].id && e.target === byId['exp-linkedin-voice'].id)).toBe(false);
   });
@@ -189,18 +198,32 @@ describe('mapStrategyDecisionPackageToGraph - representative multi-channel fixtu
     expect(nodes.some((n) => n.data.sourceDecisionRef.decisionType === 'action' && n.data.executionPhase === 'optimization' && n.data.description.includes('LinkedIn'))).toBe(false);
   });
 
-  it('phase columns appear left to right in the expected order: discovery, preparation, execution, validation (experiments), optimization', () => {
+  it('phase bands appear top to bottom in the expected order: discovery, preparation, execution, validation (experiments), optimization', () => {
     const { nodes } = mapFixture();
     const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
-    const discoveryX = byId['act-discovery-budget'].position.x;
-    const prepX = Math.min(byId['act-prep-linkedin'].position.x, byId['act-prep-paid-search'].position.x);
-    const execX = Math.min(byId['act-exec-linkedin'].position.x, byId['act-exec-paid-search'].position.x);
-    const validationExperimentX = Math.min(byId['exp-linkedin-voice'].position.x, byId['exp-paid-search-cpa'].position.x);
-    const optimizationX = byId['act-optimize-paid-search'].position.x;
-    expect(discoveryX).toBeLessThan(prepX);
-    expect(prepX).toBeLessThan(execX);
-    expect(execX).toBeLessThan(validationExperimentX);
-    expect(validationExperimentX).toBeLessThan(optimizationX);
+    const discoveryY = byId['act-discovery-budget'].position.y;
+    const prepY = Math.min(byId['act-prep-linkedin'].position.y, byId['act-prep-paid-search'].position.y);
+    const execY = Math.min(byId['act-exec-linkedin'].position.y, byId['act-exec-paid-search'].position.y);
+    const validationExperimentY = Math.min(byId['exp-linkedin-voice'].position.y, byId['exp-paid-search-cpa'].position.y);
+    const optimizationY = byId['act-optimize-paid-search'].position.y;
+    expect(discoveryY).toBeLessThan(prepY);
+    expect(prepY).toBeLessThan(execY);
+    expect(execY).toBeLessThan(validationExperimentY);
+    expect(validationExperimentY).toBeLessThan(optimizationY);
+  });
+
+  it('the two channel branches keep their own horizontal lane as they move down through preparation, execution and validation - a real parallel vertical branch, not just a shared band', () => {
+    const { nodes } = mapFixture();
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    const linkedinLaneX = byId['ch-linkedin'].position.x;
+    const paidSearchLaneX = byId['ch-paid-search'].position.x;
+    expect(linkedinLaneX).not.toBe(paidSearchLaneX); // the two channels start in distinct lanes
+    for (const id of ['act-prep-linkedin', 'act-exec-linkedin', 'exp-linkedin-voice']) {
+      expect(Math.abs(byId[id].position.x - linkedinLaneX)).toBeLessThanOrEqual(Math.abs(byId[id].position.x - paidSearchLaneX));
+    }
+    for (const id of ['act-prep-paid-search', 'act-exec-paid-search', 'exp-paid-search-cpa']) {
+      expect(Math.abs(byId[id].position.x - paidSearchLaneX)).toBeLessThanOrEqual(Math.abs(byId[id].position.x - linkedinLaneX));
+    }
   });
 
   it('is fully deterministic - mapping the same fixture twice produces the exact same node positions and the exact same edges, by decision identity (raw node ids are expected to differ between separate mapper calls)', () => {

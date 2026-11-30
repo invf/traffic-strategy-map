@@ -33,49 +33,89 @@ function genEdgeId(sourceId, targetId) {
   return `e_${sourceId}_${targetId}`;
 }
 
-// ADV-005-FIX-2 - 'action' nodes are split into phase-based sub-columns
-// (see columnKeyFor/LAYOUT_COLUMN_ORDER below) instead of one shared
-// column, so "Channel -> Preparation -> Execution -> Validation" is a
-// real, visible left-to-right progression rather than everything piled
-// into a single "action" strip. Any phase OTHER than these five
+// ADV-005-FIX-2 (Final Graph Layout Correction) - 'action' nodes are
+// bucketed by their (normalized) executionPhase instead of all sharing
+// one generic 'action' bucket. Any phase OTHER than the five below
 // (currently only the rare 'strategy' value) folds into the 'execution'
-// bucket - the nearest sensible column - rather than adding a sixth,
-// almost-always-empty column of its own.
-const ACTION_PHASE_SUBCOLUMNS = ['discovery', 'preparation', 'execution', 'validation', 'optimization'];
-const COLUMN_X = {
-  idea: 40,
-  channel: 360,
-  'action:discovery': 680,
-  hypothesis: 1000,
-  'action:preparation': 1320,
-  'action:execution': 1640,
-  test: 1960,
-  'action:validation': 2280,
-  'action:optimization': 2600,
-};
-const ROW_Y_STEP = 160;
+// bucket - the nearest sensible one - rather than adding a sixth,
+// almost-always-empty bucket of its own.
+const ACTION_PHASE_BUCKETS = ['discovery', 'preparation', 'execution', 'validation', 'optimization'];
 
-// The column KEY for a node - plain nodeType for everything except
+// The bucket KEY for a node - plain nodeType for everything except
 // 'action', which is keyed by its (normalized) executionPhase instead so
-// it lands in the right phase sub-column. Never a strategic decision -
+// it lands in the right phase bucket. Never a strategic decision -
 // purely a lookup into an ALREADY-decided field.
-function columnKeyFor(node) {
+function bucketKeyFor(node) {
   if (node.data.nodeType !== 'action') return node.data.nodeType;
   const phase = node.data.executionPhase;
-  return `action:${ACTION_PHASE_SUBCOLUMNS.includes(phase) ? phase : 'execution'}`;
+  return `action:${ACTION_PHASE_BUCKETS.includes(phase) ? phase : 'execution'}`;
 }
 
-// ADV-005 (extended by ADV-005-FIX-2) - Structured, phase-aware Graph
-// Layout. Strategic Objective -> Channel Selection -> Discovery ->
-// Preparation -> Channel Execution -> Validation (experiments, then
-// validation-phase actions) -> Optimization. Results/next-steps are
-// never synthesized here (nothing has executed yet at import time) -
-// they're added later, organically. Investigated whether an existing
-// layout library was needed first: no - this project already only uses
-// React Flow's own node/position model directly (no dagre/elkjs in
-// package.json, per FIX-2's own "no heavy new layout dependency"
-// precedent), and a standard layered-DAG barycenter heuristic is well
-// within what a pure function can do correctly.
+// ADV-005-FIX-2 (Final Graph Layout Correction) - the owner's approved
+// visual reference is PRIMARILY a TOP-TO-BOTTOM execution graph, not a
+// left-to-right one: this is the vertical sequence, exactly matching the
+// 6-step progression from the correction ticket (discovery; strategic
+// objective and channel selection; channel-specific preparation;
+// channel-specific execution; experiments and validation; justified
+// optimization), with two deliberate refinements:
+//   - Objective and channel are two ADJACENT bands rather than one -
+//     this still reads as a single "strategic objective and channel
+//     selection" visual step, but also correctly shows the real
+//     objective -> channel edge pointing downward instead of sideways.
+//   - Hypotheses get their OWN band, between channel selection and
+//     preparation. They are never forced into a "phase" (no
+//     executionPhase field exists on StrategicHypothesis, deliberately -
+//     see this file's own ADV-005-FIX-2 history) - this is a LAYOUT-ONLY
+//     placement choice, not a 7th phase value. It sits here because a
+//     hypothesis's only modeled relationship is to an objective (above)
+//     and to whatever action/experiment depends on it (any band below),
+//     so placing it right after the strategic layer is always correct
+//     regardless of which later band actually depends on it.
+//   - 'test' (experiments) and 'action:validation' share ONE band -
+//     the owner's own list names "Experiments and validation" as a
+//     single step, and both really are the same kind of validation
+//     activity.
+// Each entry is a LIST of bucket keys (see bucketKeyFor) because one
+// visual row can hold more than one underlying bucket (the validation
+// row above is the only case today, but nothing here assumes exactly one
+// key per band).
+const BAND_ORDER = [
+  ['action:discovery'],
+  ['idea'],
+  ['channel'],
+  ['hypothesis'],
+  ['action:preparation'],
+  ['action:execution'],
+  ['test', 'action:validation'],
+  ['action:optimization'],
+];
+const BAND_INDEX_BY_BUCKET_KEY = new Map();
+BAND_ORDER.forEach((bucketKeys, bandIndex) => bucketKeys.forEach((k) => BAND_INDEX_BY_BUCKET_KEY.set(k, bandIndex)));
+
+const BAND_Y_STEP = 220; // vertical spacing - the PRIMARY axis of this layout
+const LANE_X_STEP = 320; // horizontal spacing between parallel channel branches
+
+// ADV-005 (corrected by ADV-005-FIX-2) - Structured, phase-aware, TOP-
+// TO-BOTTOM Graph Layout. Results/next-steps are never synthesized here
+// (nothing has executed yet at import time) - they're added later,
+// organically. Investigated whether an existing layout library was
+// needed first: no - this project already only uses React Flow's own
+// node/position model directly (no dagre/elkjs in package.json, per
+// FIX-2's own "no heavy new layout dependency" precedent), and a
+// standard layered-DAG barycenter heuristic is well within what a pure
+// function can do correctly - this is the exact same heuristic the
+// original ADV-005 layout used, with the two axes swapped: the band
+// (executionPhase-derived, see BAND_ORDER) is now the FIXED vertical
+// coordinate, and the horizontal lane is the one the barycenter solves
+// for, so that "arrange independent marketing channels as parallel
+// branches" and "related preparation, execution and validation
+// activities should remain visually grouped with their respective
+// channels" fall out of the SAME mechanism that used to group activities
+// into rows: a channel-linked action's only anchor is its channel node,
+// so it inherits that channel's own horizontal lane, and everything
+// chained off of it (its own later-phase actions, its experiments) in
+// turn inherits ITS lane - a real vertical channel branch, not a visual
+// template.
 //
 // Runs as a single pass AFTER every node/edge in this import has been
 // built (mapStrategyDecisionPackageToGraph calls this right before
@@ -84,40 +124,35 @@ function columnKeyFor(node) {
 // StrategyDecisionPackage-specific field, so it makes no strategic
 // decision of its own: it only ever reads relationships (edges) and
 // classifications the mapper ABOVE already decided, same "deterministic,
-// never re-planning" discipline as the rest of this file.
+// never re-planning" discipline as the rest of this file. Dependency
+// edges themselves are built earlier, straight from the package, and are
+// NEVER filtered or redirected by this function - "preserve actual
+// dependencies even when they cross phase boundaries" is automatically
+// true because layout has no say over which edges exist, only where the
+// nodes they connect are drawn.
 //
-// Per column (see columnKeyFor), left to right in the order below:
-//   - A node's desired row is the AVERAGE row of its predecessors (nodes
-//     with an edge pointing INTO it) that are already positioned in an
-//     EARLIER column - the standard barycenter heuristic, which both
-//     "groups activities logically by channel" (an action's predecessor
-//     is its channel node) and "minimizes edge crossings" without a real
-//     layout engine.
+// Per band (see BAND_ORDER), top to bottom:
+//   - A node's desired lane is the AVERAGE lane of its predecessors
+//     (nodes with an edge pointing INTO it) that are already positioned
+//     in an EARLIER band - the standard barycenter heuristic. A
+//     predecessor in the SAME band (e.g. one channel's
+//     dependsOnChannelIds on another) is never anchored on, the same
+//     known, accepted approximation the original ADV-005 layout already
+//     had for a same-column case - this is a lightweight deterministic
+//     heuristic, not a full DAG solver.
 //   - A node with NO positioned predecessor at all (an objective itself,
-//     or a genuinely unlinked action/test) sorts AFTER every anchored
-//     node in its column, in its own trailing group, by original array
-//     order - "avoid long disconnected chains without clear strategic
-//     context" by keeping the unanchored ones visually separate rather
+//     or a genuinely unlinked action/experiment) sorts AFTER every
+//     anchored node in its band, in its own trailing group, by original
+//     array order - keeping the unanchored ones visually separate rather
 //     than randomly interleaved among properly-grouped ones.
 // Fully deterministic: the same nodes/edges/phases always produce the
 // same positions. "Only render phases containing justified nodes" needs
 // no special handling at all - a phase with zero actions simply never
-// has any node land in that column; there is no separate phase-header
-// node to ever synthesize as filler. "Support graphs with multiple
-// channels and different numbers of actions" falls out naturally too (no
-// fixed-size assumptions anywhere).
-const LAYOUT_COLUMN_ORDER = [
-  'idea',
-  'channel',
-  'action:discovery',
-  'hypothesis',
-  'action:preparation',
-  'action:execution',
-  'test',
-  'action:validation',
-  'action:optimization',
-];
-
+// has any node land in that band; there is no separate phase-header node
+// to ever synthesize as filler. "Discovery tasks must not appear
+// visually downstream of decisions they explicitly gate" holds
+// structurally: 'action:discovery' is the topmost band, full stop, so no
+// node can ever be drawn above it to begin with.
 function computeLayeredLayout(nodes, edges) {
   const predecessorsOf = new Map();
   for (const e of edges) {
@@ -125,23 +160,27 @@ function computeLayeredLayout(nodes, edges) {
     predecessorsOf.get(e.target).push(e.source);
   }
 
-  const rowById = new Map();
+  const laneById = new Map();
+  const bandIndexById = new Map();
 
-  for (const column of LAYOUT_COLUMN_ORDER) {
-    const colNodes = nodes.filter((n) => columnKeyFor(n) === column);
-    const keyed = colNodes.map((n, originalIndex) => {
-      const anchoredPreds = (predecessorsOf.get(n.id) || []).filter((pid) => rowById.has(pid));
+  BAND_ORDER.forEach((bucketKeys, bandIndex) => {
+    const bandNodes = nodes.filter((n) => bucketKeys.includes(bucketKeyFor(n)));
+    const keyed = bandNodes.map((n, originalIndex) => {
+      const anchoredPreds = (predecessorsOf.get(n.id) || []).filter((pid) => laneById.has(pid));
       const hasAnchor = anchoredPreds.length > 0;
-      const key = hasAnchor ? anchoredPreds.reduce((sum, pid) => sum + rowById.get(pid), 0) / anchoredPreds.length : originalIndex;
+      const key = hasAnchor ? anchoredPreds.reduce((sum, pid) => sum + laneById.get(pid), 0) / anchoredPreds.length : originalIndex;
       return { n, key, hasAnchor };
     });
     keyed.sort((a, b) => (a.hasAnchor !== b.hasAnchor ? (a.hasAnchor ? -1 : 1) : a.key - b.key));
-    keyed.forEach((k, rowIndex) => rowById.set(k.n.id, rowIndex));
-  }
+    keyed.forEach((k, laneIndex) => {
+      laneById.set(k.n.id, laneIndex);
+      bandIndexById.set(k.n.id, bandIndex);
+    });
+  });
 
   return nodes.map((n) => ({
     ...n,
-    position: { x: COLUMN_X[columnKeyFor(n)] ?? 40, y: 40 + (rowById.get(n.id) ?? 0) * ROW_Y_STEP },
+    position: { x: 40 + (laneById.get(n.id) ?? 0) * LANE_X_STEP, y: 40 + (bandIndexById.get(n.id) ?? 0) * BAND_Y_STEP },
   }));
 }
 
@@ -303,6 +342,13 @@ export function mapStrategyDecisionPackageToGraph(pkg, exportId) {
   const nodeIdByDecisionId = new Map();
 
   const objectiveStatementById = new Map((pkg.objectives || []).map((o) => [o.id, o.statement]));
+  // ADV-005-FIX-2 (Final Graph Layout Correction) - lets the experiments
+  // section below check whether an experiment's own relatedChannelId is
+  // ALREADY represented by the channel -> action -> experiment path one
+  // of its relatedActionIds provides, so that a redundant direct
+  // channel -> experiment edge is never added "just because the field is
+  // present" when the dependency graph already shows the same thing.
+  const actionChannelByDecisionId = new Map();
 
   (pkg.objectives || []).forEach((o) => {
     const id = genNodeId();
@@ -380,6 +426,7 @@ export function mapStrategyDecisionPackageToGraph(pkg, exportId) {
   (pkg.actions || []).forEach((a) => {
     const id = genNodeId();
     nodeIdByDecisionId.set(a.id, id);
+    actionChannelByDecisionId.set(a.id, a.relatedChannelId || null);
     const hasChannelOrHypothesisLink = Boolean(a.relatedChannelId) || (a.relatedHypothesisIds || []).length > 0;
     // ADV-005-FIX-2 (owner correction) - "every action has a clear
     // connection to a strategic objective" is already satisfied whenever
@@ -460,11 +507,20 @@ export function mapStrategyDecisionPackageToGraph(pkg, exportId) {
       const sourceId = nodeIdByDecisionId.get(actId);
       if (sourceId) edges.push(makeEdge(sourceId, id));
     }
-    // ADV-005-FIX-2 - a hypothesis never connects to a channel directly in
-    // this schema, so there is no existing path from an experiment to the
-    // channel it validates without this - never redundant, always a
-    // genuinely new, useful link when the package provides one.
-    if (e.relatedChannelId) {
+    // ADV-005-FIX-2 (Final Graph Layout Correction) - a direct channel ->
+    // experiment edge is only ever added when it says something the
+    // dependency graph does not already show. If one of this
+    // experiment's OWN relatedActionIds already belongs to the SAME
+    // channel, the channel -> action -> experiment path already connects
+    // them - a second, direct edge would be a redundant visual
+    // shortcut, not new information. relatedChannelId pointing at a
+    // DIFFERENT channel than any of its related actions is a genuinely
+    // distinct semantic relationship (e.g. an experiment that validates
+    // a cross-channel effect), so that edge is always kept.
+    const reachableChannelIds = new Set(
+      (e.relatedActionIds || []).map((actId) => actionChannelByDecisionId.get(actId)).filter(Boolean)
+    );
+    if (e.relatedChannelId && !reachableChannelIds.has(e.relatedChannelId)) {
       const channelSourceId = nodeIdByDecisionId.get(e.relatedChannelId);
       if (channelSourceId) edges.push(makeEdge(channelSourceId, id));
     }

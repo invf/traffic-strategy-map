@@ -244,29 +244,34 @@ describe('reconcileImportedGraph', () => {
 
   // ===== ADV-004-FIX-2 scenario 4: node collision prevention =====
 
+  // A lone objective's default mapped position - the 'idea' band is the
+  // SECOND band top-to-bottom (after 'action:discovery', per
+  // ADV-005-FIX-2's Final Graph Layout Correction), at its first (only)
+  // lane, so (x: 40, y: 260) is the real, current default slot. These
+  // collision tests place a blocker exactly there to force the
+  // collision-avoidance path to actually fire.
+  const DEFAULT_IDEA_SLOT = { x: 40, y: 260 };
+
   it('a newly ADDED node is nudged away from an existing (unrelated/orphaned) node occupying its default slot - no overlapping bounding boxes', () => {
-    // obj-0's default mapped position is the 'idea' column's row 0 slot
-    // (x: 40, y: 40, per positionFor) - placing an unrelated existing
-    // node exactly there forces the collision-avoidance path to fire.
     const blocker = importedNode('some-other-decision-not-in-this-package', { label: 'Blocking node' });
-    blocker.position = { x: 40, y: 40 };
+    blocker.position = { ...DEFAULT_IDEA_SLOT };
 
     const pkg = minimalPackage({ objectives: [{ id: 'obj-0', statement: 'New objective', priority: 'high', justification: { facts: [], assumptions: [] } }] });
     const { nodes: mappedNodes, edges: mappedEdges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
-    expect(mappedNodes[0].position).toEqual({ x: 40, y: 40 }); // confirms the test actually exercises a real collision, not a no-op
+    expect(mappedNodes[0].position).toEqual(DEFAULT_IDEA_SLOT); // confirms the test actually exercises a real collision, not a no-op
 
     const result = reconcileImportedGraph([blocker], [], mappedNodes, mappedEdges);
     const newNode = result.nodes.find((n) => n.data.sourceDecisionRef?.decisionId === 'obj-0');
 
-    expect(newNode.position).not.toEqual({ x: 40, y: 40 }); // moved away from the blocker
-    expect(newNode.position.x).toBe(40); // same column - type grouping/edge-crossing avoidance is preserved
-    expect(newNode.position.y).toBeGreaterThan(40); // nudged downward, deterministically
-    expect(result.nodes.find((n) => n.id === blocker.id).position).toEqual({ x: 40, y: 40 }); // the existing node itself is never moved
+    expect(newNode.position).not.toEqual(DEFAULT_IDEA_SLOT); // moved away from the blocker
+    expect(newNode.position.x).toBe(DEFAULT_IDEA_SLOT.x); // same lane - type grouping/edge-crossing avoidance is preserved
+    expect(newNode.position.y).toBeGreaterThan(DEFAULT_IDEA_SLOT.y); // nudged downward, deterministically
+    expect(result.nodes.find((n) => n.id === blocker.id).position).toEqual(DEFAULT_IDEA_SLOT); // the existing node itself is never moved
   });
 
   it('a newly ADDED node is also nudged away from a fully HAND-CREATED node (no sourceDecisionRef at all) occupying its default slot', () => {
     const hand = handCreatedNode('hand-blocker');
-    hand.position = { x: 40, y: 40 };
+    hand.position = { ...DEFAULT_IDEA_SLOT };
 
     const pkg = minimalPackage({ objectives: [{ id: 'obj-0', statement: 'New objective', priority: 'high', justification: { facts: [], assumptions: [] } }] });
     const { nodes: mappedNodes, edges: mappedEdges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
@@ -274,11 +279,11 @@ describe('reconcileImportedGraph', () => {
     const result = reconcileImportedGraph([hand], [], mappedNodes, mappedEdges);
     const newNode = result.nodes.find((n) => n.data.sourceDecisionRef?.decisionId === 'obj-0');
 
-    expect(newNode.position).not.toEqual({ x: 40, y: 40 });
-    expect(result.nodes.find((n) => n.id === 'hand-blocker').position).toEqual({ x: 40, y: 40 }); // never moved
+    expect(newNode.position).not.toEqual(DEFAULT_IDEA_SLOT);
+    expect(result.nodes.find((n) => n.id === 'hand-blocker').position).toEqual(DEFAULT_IDEA_SLOT); // never moved
   });
 
-  it('two newly ADDED nodes landing in the same column never overlap each other either', () => {
+  it('two newly ADDED nodes landing in the same band never overlap each other either', () => {
     const pkg = minimalPackage({
       objectives: [
         { id: 'obj-0', statement: 'First', priority: 'high', justification: { facts: [], assumptions: [] } },
@@ -297,7 +302,7 @@ describe('reconcileImportedGraph', () => {
 
   it('collision avoidance is fully deterministic - the same existing graph produces the same new position on repeated (separate) calls', () => {
     const blocker = importedNode('unrelated-decision');
-    blocker.position = { x: 40, y: 40 };
+    blocker.position = { ...DEFAULT_IDEA_SLOT };
     const pkg = minimalPackage({ objectives: [{ id: 'obj-0', statement: 'X', priority: 'high', justification: { facts: [], assumptions: [] } }] });
 
     const run = () => {
@@ -312,7 +317,7 @@ describe('reconcileImportedGraph', () => {
     const pkg = minimalPackage({ objectives: [{ id: 'obj-0', statement: 'X', priority: 'high', justification: { facts: [], assumptions: [] } }] });
     const { nodes: mappedNodes, edges: mappedEdges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
     const result = reconcileImportedGraph([], [], mappedNodes, mappedEdges);
-    expect(result.nodes[0].position).toEqual({ x: 40, y: 40 });
+    expect(result.nodes[0].position).toEqual(DEFAULT_IDEA_SLOT);
   });
 });
 
@@ -446,8 +451,10 @@ describe('mapStrategyDecisionPackageToGraph - rich channel content (ADV-005)', (
   });
 });
 
-// ADV-005 - Structured Graph Layout: channel-oriented visual grouping,
-// no overlapping bounding boxes, deterministic, scales to any number of
+// ADV-005 (axes corrected by ADV-005-FIX-2's Final Graph Layout
+// Correction) - Structured Graph Layout: channel-oriented visual
+// grouping as PARALLEL VERTICAL BRANCHES (horizontal/x position), no
+// overlapping bounding boxes, deterministic, scales to any number of
 // channels/activities.
 describe('mapStrategyDecisionPackageToGraph - structured graph layout (ADV-005)', () => {
   // Two channels with a DIFFERENT number of actions each - "support
@@ -470,19 +477,21 @@ describe('mapStrategyDecisionPackageToGraph - structured graph layout (ADV-005)'
     });
   }
 
-  it('groups an action under its own channel\'s row, not interleaved with an unrelated channel\'s actions (channel-oriented visual grouping)', () => {
+  it('groups an action under its own channel\'s vertical branch (x lane), not interleaved with an unrelated channel\'s actions (channel-oriented visual grouping)', () => {
     const pkg = multiChannelPackage();
     const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
     const byDecisionId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
 
-    // Every Reddit action sits closer to the Reddit channel's own row than
-    // to LinkedIn's - the barycenter groups them together rather than
-    // scattering them by overall array position.
-    const linkedinY = byDecisionId['ch-0'].position.y;
-    const redditY = byDecisionId['ch-1'].position.y;
-    const redditActionYs = [byDecisionId['act-1'].position.y, byDecisionId['act-2'].position.y, byDecisionId['act-3'].position.y];
-    for (const y of redditActionYs) {
-      expect(Math.abs(y - redditY)).toBeLessThanOrEqual(Math.abs(y - linkedinY));
+    // Every Reddit action sits in a lane closer to the Reddit channel's
+    // own lane than to LinkedIn's - the barycenter groups them together
+    // rather than scattering them by overall array position. All of
+    // them share the SAME band (y) by default (no executionPhase set),
+    // so the lane (x) is the only axis that can express this grouping.
+    const linkedinX = byDecisionId['ch-0'].position.x;
+    const redditX = byDecisionId['ch-1'].position.x;
+    const redditActionXs = [byDecisionId['act-1'].position.x, byDecisionId['act-2'].position.x, byDecisionId['act-3'].position.x];
+    for (const x of redditActionXs) {
+      expect(Math.abs(x - redditX)).toBeLessThanOrEqual(Math.abs(x - linkedinX));
     }
   });
 
@@ -496,13 +505,8 @@ describe('mapStrategyDecisionPackageToGraph - structured graph layout (ADV-005)'
   it('never produces two nodes at the exact same position - no overlapping bounding boxes straight out of the mapper', () => {
     const pkg = multiChannelPackage();
     const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
-    const sameColumnGroups = {};
-    for (const n of nodes) {
-      (sameColumnGroups[n.data.nodeType] ||= []).push(n.position.y);
-    }
-    for (const ys of Object.values(sameColumnGroups)) {
-      expect(new Set(ys).size).toBe(ys.length); // every row within a column is unique
-    }
+    const positionKeys = nodes.map((n) => `${n.position.x},${n.position.y}`);
+    expect(new Set(positionKeys).size).toBe(positionKeys.length); // every node's own (x, y) is unique
   });
 
   it('is fully deterministic - the same package produces the exact same layout on repeated calls', () => {
@@ -511,7 +515,7 @@ describe('mapStrategyDecisionPackageToGraph - structured graph layout (ADV-005)'
     expect(run()).toEqual(run());
   });
 
-  it('an action with no channel or hypothesis link at all still lays out (no crash) and trails after properly-anchored actions, never interleaved among them', () => {
+  it('an action with no channel or hypothesis link at all still lays out (no crash) and trails after properly-anchored actions in the same band, never interleaved among them', () => {
     const pkg = minimalPackage({
       channelDecisions: [{ id: 'ch-0', channelId: 'linkedin', channelName: 'LinkedIn', relatedObjectiveIds: [], priority: 'high', justification: { facts: [], assumptions: [] } }],
       actions: [
@@ -521,10 +525,14 @@ describe('mapStrategyDecisionPackageToGraph - structured graph layout (ADV-005)'
     });
     const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
     const byDecisionId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
-    expect(byDecisionId['act-1'].position.y).toBeGreaterThan(byDecisionId['act-0'].position.y);
+    // Both default to the 'execution' phase, so both land in the SAME
+    // band (same y) - the trailing/anchored distinction now shows up as
+    // a later lane (x), not a later row.
+    expect(byDecisionId['act-0'].position.y).toBe(byDecisionId['act-1'].position.y);
+    expect(byDecisionId['act-1'].position.x).toBeGreaterThan(byDecisionId['act-0'].position.x);
   });
 
-  it('a test node is grouped near its hypothesis AND its related action when both exist', () => {
+  it('a test node is grouped near its hypothesis AND its related action\'s lane when both exist', () => {
     const pkg = minimalPackage({
       channelDecisions: [{ id: 'ch-0', channelId: 'linkedin', channelName: 'LinkedIn', relatedObjectiveIds: [], priority: 'high', justification: { facts: [], assumptions: [] } }],
       hypotheses: [{ id: 'hyp-0', statement: 'H1', relatedObjectiveIds: [], confidence: 'medium', evidence: [] }],
@@ -533,9 +541,12 @@ describe('mapStrategyDecisionPackageToGraph - structured graph layout (ADV-005)'
     });
     const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
     const byDecisionId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
-    // With only one of each type in this fixture, the test node's row
-    // should land on or very near its single hypothesis/action anchor.
-    expect(Math.abs(byDecisionId['exp-0'].position.y - byDecisionId['act-0'].position.y)).toBeLessThanOrEqual(160);
+    // With only one of each type in this fixture, the test node's lane
+    // should land on or very near its single hypothesis/action anchor -
+    // the validation row, now a vertical step BELOW execution, keeps the
+    // SAME horizontal lane as the channel branch it belongs to.
+    expect(Math.abs(byDecisionId['exp-0'].position.x - byDecisionId['act-0'].position.x)).toBeLessThanOrEqual(320);
+    expect(byDecisionId['exp-0'].position.y).toBeGreaterThan(byDecisionId['act-0'].position.y);
   });
 });
 
@@ -670,13 +681,48 @@ describe('mapStrategyDecisionPackageToGraph - experiment relatedChannelId edge (
     const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
     expect(edges.some((e) => e.source === byId['ch-0'].id && e.target === byId['exp-0'].id)).toBe(false);
   });
+
+  // ADV-005-FIX-2 (Final Graph Layout Correction) - "avoid a redundant
+  // CHANNEL -> TEST edge when the same relationship is already
+  // sufficiently represented through the actual action dependency path."
+  it('omits the direct channel edge when the experiment\'s own relatedActionIds already belong to the SAME channel - the channel -> action -> experiment path already shows it', () => {
+    const pkg = minimalPackage({
+      channelDecisions: [{ id: 'ch-0', channelId: 'linkedin', channelName: 'LinkedIn', relatedObjectiveIds: [], priority: 'high', justification: { facts: [], assumptions: [] } }],
+      hypotheses: [{ id: 'hyp-0', statement: 'H', relatedObjectiveIds: [], confidence: 'medium', evidence: [] }],
+      actions: [{ id: 'act-0', title: 'A', description: 'd', priority: 'high', relatedChannelId: 'ch-0', relatedHypothesisIds: [], dependsOnActionIds: [] }],
+      experiments: [{ id: 'exp-0', title: 'E', hypothesisId: 'hyp-0', method: 'm', successCriteria: 's', relatedActionIds: ['act-0'], relatedChannelId: 'ch-0' }],
+    });
+    const { nodes, edges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(edges.some((e) => e.source === byId['ch-0'].id && e.target === byId['exp-0'].id)).toBe(false); // redundant, omitted
+    expect(edges.some((e) => e.source === byId['act-0'].id && e.target === byId['exp-0'].id)).toBe(true); // the real path is still there
+  });
+
+  it('KEEPS the direct channel edge when relatedChannelId points at a DIFFERENT channel than any of the experiment\'s own relatedActionIds - a genuinely distinct relationship', () => {
+    const pkg = minimalPackage({
+      channelDecisions: [
+        { id: 'ch-0', channelId: 'linkedin', channelName: 'LinkedIn', relatedObjectiveIds: [], priority: 'high', justification: { facts: [], assumptions: [] } },
+        { id: 'ch-1', channelId: 'paid_search', channelName: 'Paid Search', relatedObjectiveIds: [], priority: 'medium', justification: { facts: [], assumptions: [] } },
+      ],
+      hypotheses: [{ id: 'hyp-0', statement: 'H', relatedObjectiveIds: [], confidence: 'medium', evidence: [] }],
+      actions: [{ id: 'act-0', title: 'A', description: 'd', priority: 'high', relatedChannelId: 'ch-0', relatedHypothesisIds: [], dependsOnActionIds: [] }],
+      // This experiment validates a cross-channel effect on ch-1, even
+      // though the action driving it belongs to ch-0 - a real, distinct
+      // relationship the dependency path does not already show.
+      experiments: [{ id: 'exp-0', title: 'E', hypothesisId: 'hyp-0', method: 'm', successCriteria: 's', relatedActionIds: ['act-0'], relatedChannelId: 'ch-1' }],
+    });
+    const { nodes, edges } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
+    const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    expect(edges.some((e) => e.source === byId['ch-1'].id && e.target === byId['exp-0'].id)).toBe(true); // retained - distinct from the action's own channel
+  });
 });
 
-// ADV-005-FIX-2 - phase-aware layout: distinct action sub-columns per
-// phase, deterministic, no filler for an empty phase, and backward
+// ADV-005-FIX-2 (axes corrected by the Final Graph Layout Correction) -
+// phase-aware layout: distinct action BANDS (vertical, top-to-bottom)
+// per phase, deterministic, no filler for an empty phase, and backward
 // compatible with a v1/v2 action that never had executionPhase at all.
 describe('mapStrategyDecisionPackageToGraph - phase-aware layout (ADV-005-FIX-2)', () => {
-  it('places actions in different execution phases at different x columns, in phase order left to right', () => {
+  it('places actions in different execution phases at different y bands, top to bottom, in phase order', () => {
     const pkg = minimalPackage({
       actions: [
         { id: 'act-discovery', title: 'D', description: 'd', priority: 'high', executionPhase: 'discovery', relatedHypothesisIds: [], dependsOnActionIds: [] },
@@ -688,12 +734,18 @@ describe('mapStrategyDecisionPackageToGraph - phase-aware layout (ADV-005-FIX-2)
     });
     const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
     const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
+    const ys = ['act-discovery', 'act-prep', 'act-exec', 'act-valid', 'act-opt'].map((id) => byId[id].position.y);
+    expect(new Set(ys).size).toBe(5); // five distinct bands
+    for (let i = 1; i < ys.length; i += 1) expect(ys[i]).toBeGreaterThan(ys[i - 1]); // top to bottom, in phase order
+    // None of these five actions has any predecessor at all, so they
+    // all trail, unanchored, into the SAME (first) lane - distinct
+    // phases are expressed as distinct bands, never by scattering an
+    // unrelated action sideways.
     const xs = ['act-discovery', 'act-prep', 'act-exec', 'act-valid', 'act-opt'].map((id) => byId[id].position.x);
-    expect(new Set(xs).size).toBe(5); // five distinct columns
-    for (let i = 1; i < xs.length; i += 1) expect(xs[i]).toBeGreaterThan(xs[i - 1]); // left to right, in phase order
+    expect(new Set(xs).size).toBe(1);
   });
 
-  it('folds a "strategy"-phase action into the same column as "execution" (the safe fallback bucket), never a 6th column', () => {
+  it('folds a "strategy"-phase action into the same band as "execution" (the safe fallback bucket), never a 6th band', () => {
     const pkg = minimalPackage({
       actions: [
         { id: 'act-strategy', title: 'S', description: 'd', priority: 'high', executionPhase: 'strategy', relatedHypothesisIds: [], dependsOnActionIds: [] },
@@ -702,7 +754,7 @@ describe('mapStrategyDecisionPackageToGraph - phase-aware layout (ADV-005-FIX-2)
     });
     const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
     const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
-    expect(byId['act-strategy'].position.x).toBe(byId['act-exec'].position.x);
+    expect(byId['act-strategy'].position.y).toBe(byId['act-exec'].position.y);
   });
 
   it('an empty phase (no actions at all in that phase) never produces any placeholder/filler node - only phases with real actions appear', () => {
@@ -713,7 +765,7 @@ describe('mapStrategyDecisionPackageToGraph - phase-aware layout (ADV-005-FIX-2)
     expect(nodes).toHaveLength(1); // no discovery/preparation/validation/optimization filler of any kind
   });
 
-  it('backward compatibility: a v1/v2 action with no executionPhase at all lands in the same column as an explicit "execution" action', () => {
+  it('backward compatibility: a v1/v2 action with no executionPhase at all lands in the same band as an explicit "execution" action', () => {
     const pkg = minimalPackage({
       actions: [
         { id: 'act-legacy', title: 'L', description: 'd', priority: 'high', relatedHypothesisIds: [], dependsOnActionIds: [] },
@@ -722,6 +774,6 @@ describe('mapStrategyDecisionPackageToGraph - phase-aware layout (ADV-005-FIX-2)
     });
     const { nodes } = mapStrategyDecisionPackageToGraph(pkg, 'export-1');
     const byId = Object.fromEntries(nodes.map((n) => [n.data.sourceDecisionRef.decisionId, n]));
-    expect(byId['act-legacy'].position.x).toBe(byId['act-exec'].position.x);
+    expect(byId['act-legacy'].position.y).toBe(byId['act-exec'].position.y);
   });
 });
