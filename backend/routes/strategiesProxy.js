@@ -62,7 +62,17 @@ async function postgrestRequest(deps, accessToken, { method, path, query, body, 
 // edges/ai_suggestions payload, same shape the frontend already
 // requests directly today (src/components/StrategiesModal.jsx's
 // LoadTab) so this proxy is a drop-in replacement, not a new contract.
-const LIST_COLUMNS = 'id,name,product_info,nodes,updated_at';
+//
+// ADV-005-FIX-3: project_id/source_launch_analysis_id are now always
+// selected - the owner has verified (read-only Production metadata
+// query, not inferred from repository comments) that both columns, the
+// two FKs and the strategies_one_per_source_export unique index already
+// exist on Production's public.strategies. Requesting them unconditionally
+// is what lets the frontend's unified Project -> Strategy selector
+// (src/components/ProjectStrategySwitcher.jsx) scope every cloud
+// strategy by its real project linkage, not just the ones fetched via
+// the `?project_id=` filter below.
+const LIST_COLUMNS = 'id,name,product_info,nodes,updated_at,project_id,source_launch_analysis_id';
 
 async function withAccessToken(req, res, deps, handler) {
   const accessToken = await deps.ensureValidAccessToken(req.sid);
@@ -109,21 +119,16 @@ export function createStrategiesRouter(deps = {}) {
   // only ever narrow that set further, never widen it.
   // ADV-004: an optional `?project_id=<uuid>` filter, added as a SECOND
   // PostgREST query-string filter (ANDed, same mechanism the PATCH
-  // route's `expected_updated_at` already uses) - ONLY when present does
-  // the select ALSO request project_id/source_launch_analysis_id. This
-  // keeps the DEFAULT, already-shipped list call (no project_id param)
-  // byte-identical to before this change: those two columns do not exist
-  // on Production's public.strategies yet (the migration adding them is
-  // still unapplied), so requesting them unconditionally would break the
-  // list endpoint for every caller the moment this code ships, well
-  // before the DB migration is ever applied. The project_id-filtered path
-  // is only ever exercised by the Launch Studio import flow, itself
-  // gated behind its own default-off feature flag - nothing reaches this
-  // branch until the owner has also applied the migration.
+  // route's `expected_updated_at` already uses) - narrows the result to
+  // the one strategy already linked to that ADVESER project (the
+  // one-row-per-project idempotency model), used by the Launch Studio
+  // import flow's findStrategyByProjectId(). The select itself (now
+  // always LIST_COLUMNS - see that constant's own comment) is unaffected
+  // by whether this filter is present.
   router.get('/api/strategies', async (req, res) => {
     await withAccessToken(req, res, resolved, async (accessToken) => {
       const { project_id } = req.query || {};
-      const query = { select: project_id ? `${LIST_COLUMNS},project_id,source_launch_analysis_id` : LIST_COLUMNS, order: 'updated_at.desc' };
+      const query = { select: LIST_COLUMNS, order: 'updated_at.desc' };
       if (project_id !== undefined) {
         query.project_id = `eq.${project_id}`;
       }

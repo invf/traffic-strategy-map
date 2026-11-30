@@ -46,7 +46,29 @@ const fallbackToLocal = (s) => {
     selectedNodeId: null,
     showSetup: false,
     activeView: 'map',
+    // ADV-005-FIX-3: a Local Draft is always "Personal / No Project" -
+    // see the ticket's own wording. Clearing this here is what keeps
+    // activeAdveserProjectId from ever surviving a fallback-to-local as
+    // a stale pointer at whatever cloud project happened to be active
+    // right before the fallback (logout/deletion).
+    activeAdveserProjectId: null,
   };
+};
+
+// ADV-005-FIX-3: the ONE place that resolves "which ADVESER project owns
+// THIS graph" from trusted, already-RLS-scoped data the user already
+// owns (a cloud strategy row's own project_id, or explicit caller-
+// supplied value) - never from a URL param, so this intentionally
+// bypasses setActiveAdveserProject's membership guard (that guard exists
+// for a DIFFERENT, genuinely untrusted input: a bare id read from a URL,
+// see useAdveserProjectsSync.js). Returns null for a Local Draft or an
+// unlinked ("Personal / No Project") cloud strategy, exactly what makes
+// "activeAdveserProjectId always follows the loaded strategy, never a
+// stale previous one" true by construction at every call site below.
+const resolveAdveserProjectIdForStrategy = (s, cloudStrategyId, explicitProjectId) => {
+  if (!cloudStrategyId) return null;
+  if (explicitProjectId !== undefined) return explicitProjectId ?? null;
+  return s.cloudProjects.find((p) => p.id === cloudStrategyId)?.projectId ?? null;
 };
 
 // ADV-004: dependencies/sourceDecisionRef/locallyEdited and
@@ -130,6 +152,21 @@ export const useStore = create(
             hiddenSourceIds: [],
             selectedNodeId: null,
             showSetup: true,
+            // ADV-005-FIX-3 correction: a brand-new Local Draft is always
+            // Personal/No Project AND always activeProjectSource:'local' -
+            // the latter was a pre-existing gap (createProject never set
+            // it, so calling this while a Cloud Strategy was active left
+            // activeProjectSource stuck at 'cloud' while activeProjectId
+            // pointed at the new, non-cloud draft - getActiveProject()
+            // would then look it up in the wrong list). Both fields are
+            // part of the same "no graph may be displayed under a
+            // conflicting project label" invariant this ticket requires.
+            activeProjectSource: 'local',
+            activeCloudUpdatedAt: null,
+            lastSyncedSnapshot: null,
+            cloudSaveStatus: 'idle',
+            cloudSaveConflict: null,
+            activeAdveserProjectId: null,
           };
         });
       },
@@ -154,6 +191,20 @@ export const useStore = create(
             selectedNodeId: null,
             showSetup: false,
             activeView: 'map',
+            // ADV-005-FIX-3 correction: switchProject (like createProject,
+            // see its own comment above) never set activeProjectSource -
+            // switching to a Local Draft while a Cloud Strategy was
+            // active left activeProjectSource stuck at 'cloud' with
+            // activeProjectId now a local proj_... id, the same
+            // "graph displayed under a conflicting project label" class
+            // of bug this ticket requires eliminating. Also means a Local
+            // Draft is always Personal/No Project.
+            activeProjectSource: 'local',
+            activeCloudUpdatedAt: null,
+            lastSyncedSnapshot: null,
+            cloudSaveStatus: 'idle',
+            cloudSaveConflict: null,
+            activeAdveserProjectId: null,
           };
         });
       },
@@ -176,6 +227,9 @@ export const useStore = create(
             customTrafficSources: target.customTrafficSources || [],
             hiddenSourceIds: target.hiddenSourceIds || [],
             selectedNodeId: null,
+            // ADV-005-FIX-3 - see switchProject's own comment above;
+            // this fallback also lands on a Local Draft.
+            activeAdveserProjectId: null,
           };
         });
       },
@@ -297,16 +351,28 @@ export const useStore = create(
 
       // ── ADV-003: ADVESER Projects (adveser_core.projects, shared with
       // Launch Studio) ────────────────────────────────────────────────────
-      // Deliberately a SEPARATE, parallel slice from cloudProjects/
-      // activeProjectSource/activeProjectId above - an ADVESER Project is
-      // NOT a cloud strategy. Selecting one here is a pure CONTEXT choice
-      // (which shared project this browser tab is currently "in," for
-      // cross-product navigation/identity) - it never loads, creates, or
-      // modifies a strategy by itself; that stays entirely under the
-      // existing projects/cloudProjects mechanism above, untouched. Not in
+      // A separate, parallel slice from cloudProjects/activeProjectSource/
+      // activeProjectId above - an ADVESER Project is NOT a cloud
+      // strategy - but no longer a fully independent one. Not in
       // `partialize` below, same reasoning as cloudProjects: re-hydrated
       // fresh per sign-in (see src/hooks/useAdveserProjectsSync.js), never
       // cached across accounts.
+      //
+      // ADV-005-FIX-3: activeAdveserProjectId's AUTHORITATIVE value now
+      // always follows the active strategy - set directly (bypassing the
+      // guard below) by loadStrategy/switchProject/createProject/
+      // deleteProject/fallbackToLocal, from that strategy's own trusted
+      // project_id (or null for a Local Draft/unlinked strategy). The
+      // active graph's displayed "Project: ..." context
+      // (ProjectStrategySwitcher.jsx) is driven from THIS value, never
+      // computed any other way - this is what makes "activeAdveserProjectId
+      // must never be presented as the owner of a graph when it points to
+      // a different project" true by construction, not by convention.
+      // The guarded setter below still exists for the one remaining
+      // genuinely untrusted input (a bare project id arriving via a
+      // `?project=` URL param, see useAdveserProjectsSync.js) and for the
+      // selector's own "browse a project without switching the active
+      // graph yet" convenience.
       adveserProjects: [],
       activeAdveserProjectId: null,
 
@@ -314,14 +380,18 @@ export const useStore = create(
 
       clearAdveserProjects: () => set({ adveserProjects: [], activeAdveserProjectId: null }),
 
-      // The ONLY way activeAdveserProjectId is ever set. Deliberately
-      // requires the id to already be present in `adveserProjects` (the
-      // server-verified, membership-scoped list) - this is what makes "a
-      // project UUID in a URL is never treated as authorization" true by
-      // construction: a caller reading an incoming URL param must still
-      // look it up in adveserProjects first (see useAdveserProjectsSync.js)
-      // and this setter silently refuses an id that isn't actually there,
-      // rather than trusting whatever string it's handed.
+      // The only PUBLIC, user/URL-facing way to set activeAdveserProjectId.
+      // Deliberately requires the id to already be present in
+      // `adveserProjects` (the server-verified, membership-scoped list) -
+      // this is what makes "a project UUID in a URL is never treated as
+      // authorization" true by construction: a caller reading an incoming
+      // URL param must still look it up in adveserProjects first (see
+      // useAdveserProjectsSync.js) and this setter silently refuses an id
+      // that isn't actually there, rather than trusting whatever string
+      // it's handed. (loadStrategy and the Local Draft actions above set
+      // this field too, but directly in their own set() call, from a
+      // strategy's own already-trusted project_id - see this slice's own
+      // header comment.)
       setActiveAdveserProject: (id) =>
         set((s) => (id != null && !s.adveserProjects.some((p) => p.id === id) ? {} : { activeAdveserProjectId: id })),
 
@@ -606,8 +676,20 @@ export const useStore = create(
       // strategy is active (ProjectSwitcher, StrategiesModal's Load,
       // useOpenStrategyFromUrl, the import flow) goes through this one
       // action, so clearing it here closes that hole everywhere at once.
-      loadStrategy: ({ id, nodes, edges, productInfo, aiSuggestions, updatedAt }) =>
-        set({
+      //
+      // ADV-005-FIX-3: also accepts the strategy's own `projectId` (its
+      // real public.strategies.project_id, already camelCased by
+      // services/strategies.js) and resolves activeAdveserProjectId from
+      // it ATOMICALLY, in this same set() call - see
+      // resolveAdveserProjectIdForStrategy's own comment above for why
+      // this is trusted and never gated behind adveserProjects
+      // membership. This is the single point of truth that makes "the
+      // active strategy record determines its associated ADVESER
+      // project" (and "opening a direct strategy URL must restore the
+      // correct project... context") true for every caller at once,
+      // without each one having to remember to do it itself.
+      loadStrategy: ({ id, nodes, edges, productInfo, aiSuggestions, updatedAt, projectId }) =>
+        set((s) => ({
           nodes: nodes || [],
           edges: edges || [],
           productInfo: productInfo || {},
@@ -626,7 +708,8 @@ export const useStore = create(
           }),
           cloudSaveStatus: 'idle',
           cloudSaveConflict: null,
-        }),
+          activeAdveserProjectId: resolveAdveserProjectIdForStrategy(s, id, projectId),
+        })),
 
     }),
     {

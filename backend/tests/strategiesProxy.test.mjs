@@ -87,10 +87,29 @@ async function run() {
     assert(res.status === 200, 'GET /api/strategies -> 200');
     assert(Array.isArray(res.body) && res.body.length === 1, 'Returns the list PostgREST returned');
     assert(captured.url.pathname === '/rest/v1/strategies', 'Requests the correct PostgREST table path');
-    assert(captured.url.searchParams.get('select') === 'id,name,product_info,nodes,updated_at', 'Requests only the list columns, never nodes/edges/ai_suggestions in full');
+    // ADV-005-FIX-3: project_id/source_launch_analysis_id are now always
+    // selected (owner-verified Production columns) - see strategiesProxy.js's
+    // own LIST_COLUMNS comment.
+    assert(captured.url.searchParams.get('select') === 'id,name,product_info,nodes,updated_at,project_id,source_launch_analysis_id', 'Requests the list columns plus project linkage, never nodes/edges/ai_suggestions in full');
     assert(captured.url.searchParams.get('order') === 'updated_at.desc', 'Orders by updated_at descending');
     assert(captured.init.headers.Authorization === 'Bearer real-access-token', 'Uses the real per-user access token as the Bearer credential, not a shared key');
     assert(captured.init.headers.apikey === 'anon-key-value', 'Sends the project anon key as the apikey header (required by PostgREST), never a service key');
+  }
+
+  // ===== GET /api/strategies?project_id=<uuid> - ADV-004/ADV-005-FIX-3: narrows by project, same select as the unfiltered list =====
+  {
+    let captured;
+    const app = buildApp({
+      ensureValidAccessToken: async () => 'tok',
+      fetchImpl: async (url, init) => {
+        captured = { url: new URL(url), init };
+        return jsonResponse(200, []);
+      },
+    });
+    const res = await request(app).get('/api/strategies?project_id=proj-xyz');
+    assert(res.status === 200, 'GET /api/strategies?project_id=... -> 200');
+    assert(captured.url.searchParams.get('project_id') === 'eq.proj-xyz', 'Adds project_id as a second, ANDed PostgREST filter');
+    assert(captured.url.searchParams.get('select') === 'id,name,product_info,nodes,updated_at,project_id,source_launch_analysis_id', 'The project_id-filtered list request uses the SAME select as the unfiltered one');
   }
 
   // ===== GET /api/strategies/:id - single-row query, array-based (not the singular-object Accept header) =====
